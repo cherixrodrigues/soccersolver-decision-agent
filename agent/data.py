@@ -1,0 +1,97 @@
+"""Point-in-time player snapshots from Transfermarkt (dcaribou/transfermarkt-datasets, CC0).
+
+snapshot(t) only uses rows dated <= t, so it is safe for backtests.
+Outcome columns (value_2y, minutes_next) look forward and must only be used as labels.
+"""
+from datetime import date
+from pathlib import Path
+
+import duckdb
+
+DB = Path(__file__).resolve().parent.parent / "data" / "transfermarkt.duckdb"
+DB_URL = "https://pub-e682421888d945d684bcae8890b0ec20.r2.dev/data/transfermarkt-datasets.duckdb"
+
+
+def connect():
+    if not DB.exists():
+        raise SystemExit(f"Missing {DB}. Run: python -m agent.download")
+    return duckdb.connect(str(DB), read_only=True)
+
+
+def source_tag(con) -> str:
+    commit = con.execute("select commit_hash from version").fetchone()[0][:7]
+    return f"Transfermarkt via dcaribou/transfermarkt-datasets@{commit} (CC0)"
+
+
+SNAPSHOT_SQL = """
+with
+v as (  -- latest market value in the 400 days before t
+  select player_id,
+         arg_max(market_value_in_eur, date) as value_eur,
+         max(date) as value_date,
+         arg_max(current_club_id, date) as club_id,
+         arg_max(current_club_name, date) as club_name,
+         arg_max(player_club_domestic_competition_id, date) as league_id
+  from player_valuations
+  where date <= $t and date > $t - interval 400 day
+  group by 1),
+a as (  -- last 365 days of play
+  select player_id, sum(minutes_played) as minutes_365, count(*) as apps_365,
+         sum(goals) as goals_365, sum(assists) as assists_365
+  from appearances where date <= $t and date > $t - interval 365 day group by 1),
+pos as (  -- most frequent position in starting lineups, last 2 years
+  select player_id, mode(position) as position
+  from game_lineups
+  where type = 'starting_lineup' and position not in ('', 'Attack', 'Defender', 'Midfield', 'midfield')
+    and date <= $t and date > $t - interval 730 day
+  group by 1),
+club_val as (select club_id, sum(value_eur) as club_value_eur from v group by 1),
+league_lvl as (select league_id, median(value_eur) as league_median_value from v group by 1),
+-- labels (future): only for training / backtest scoring
+fut as (
+  select player_id, arg_min(market_value_in_eur, abs(datediff('day', $t + interval 730 day, date))) as value_2y
+  from player_valuations
+  where date between $t + interval 610 day and $t + interval 850 day group by 1),
+fut_min as (
+  select player_id, sum(minutes_played) as minutes_next
+  from appearances where date > $t and date <= $t + interval 365 day group by 1)
+select p.player_id, p.name, p.url, p.foot, p.height_in_cm, p.country_of_citizenship,
+       datediff('year', p.date_of_birth, $t) as age,
+       coalesce(pos.position, p.sub_position) as position,
+       pos.position is null as position_from_profile,
+       v.value_eur, v.value_date, v.club_id, v.club_name, v.league_id,
+       coalesce(a.minutes_365, 0) as minutes_365, coalesce(a.apps_365, 0) as apps_365,
+       coalesce(a.goals_365, 0) as goals_365, coalesce(a.assists_365, 0) as assists_365,
+       cv.club_value_eur, ll.league_median_value,
+       fut.value_2y, coalesce(fut_min.minutes_next, 0) as minutes_next
+from v
+join players p using (player_id)
+left join a using (player_id)
+left join pos using (player_id)
+left join club_val cv on cv.club_id = v.club_id
+left join league_lvl ll on ll.league_id = v.league_id
+left join fut using (player_id)
+left join fut_min using (player_id)
+where p.date_of_birth is not null
+"""
+
+
+def snapshot(t: date | str, con=None):
+    """All players with a market value in the 400 days before t, as a DataFrame."""
+    con = con or connect()
+    t = date.fromisoformat(t) if isinstance(t, str) else t
+    df = con.execute(SNAPSHOT_SQL, {"t": t}).df()
+    df["as_of"] = t
+    df["source"] = source_tag(con)
+    return df
+
+
+if __name__ == "__main__":
+    df = snapshot("2021-07-01")
+    assert len(df) > 10_000, len(df)
+    assert df["value_date"].max().date() <= date(2021, 7, 1), "leak: valuation after t"
+    assert df["position"].notna().mean() > 0.95
+    lb = df[(df.position == "Left-Back") & (df.value_eur <= 3_000_000) & (df.league_id == "ES1")]
+    print(len(df), "players;", len(lb), "LaLiga left-backs <=3M on 2021-07-01")
+    print(lb.sort_values("minutes_365", ascending=False)
+            [["name", "age", "club_name", "value_eur", "minutes_365", "value_2y", "url"]].head(8).to_string())

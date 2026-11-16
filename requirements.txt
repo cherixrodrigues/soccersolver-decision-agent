@@ -1,0 +1,9 @@
+duckdb
+pandas
+scikit-learn
+pulp
+pydantic
+openai
+streamlit
+apscheduler
+python-dotenv
