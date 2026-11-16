@@ -16,7 +16,21 @@ create table if not exists mandates(id integer primary key, text text, spec text
   created real, last_run real);
 create table if not exists queue(id integer primary key, run_id int, mandate_id int, created real,
   kind text, title text, payload text, status text default 'pending', decided real, note text);
+create table if not exists seen(mandate_id int, player_id int, name text, first_seen text, verdict text,
+  primary key (mandate_id, player_id));
+create table if not exists kv(k text primary key, v text);
 """
+
+
+def get(k: str, default=None):
+    r = db().execute("select v from kv where k=?", (k,)).fetchone()
+    return json.loads(r[0]) if r else default
+
+
+def put(k: str, v):
+    con = db()
+    con.execute("insert or replace into kv values(?,?)", (k, json.dumps(v, default=str)))
+    con.commit()
 
 
 def db():

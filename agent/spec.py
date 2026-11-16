@@ -42,6 +42,8 @@ class ProblemSpec(BaseModel):
     objective: Literal["resale_value", "immediate_impact", "balanced"] = Field(
         "balanced", description="resale_value = maximize value growth; immediate_impact = maximize chance he plays now")
     min_minutes_365: int = Field(900, description="Minimum minutes played in the last 12 months")
+    min_fit: float = Field(0.5, ge=0, le=1, description="Only with target_league: minimum probability the "
+                           "player plays >=900 min after moving there. This is what 'fits the league' means.")
     foot: Literal["left", "right", "both"] | None = None
     as_of: date | None = Field(None, description="Decision date, only if the user names a past window")
     assumptions: list[str] = Field(default_factory=list,

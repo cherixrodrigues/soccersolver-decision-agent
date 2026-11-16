@@ -61,7 +61,7 @@ fut as (
 fut_min as (
   select player_id, sum(minutes_played) as minutes_next
   from appearances where date > $t and date <= $t + interval 365 day group by 1)
-select p.player_id, p.name, p.url, p.foot, p.height_in_cm, p.country_of_citizenship,
+select p.player_id, p.name, p.url, p.foot, p.height_in_cm, p.country_of_citizenship, p.agent_name,
        datediff('year', p.date_of_birth, $t) as age,
        coalesce(pos.position, p.sub_position) as position,
        pos.position is null as position_from_profile,

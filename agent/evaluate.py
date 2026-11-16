@@ -50,7 +50,7 @@ def backtest():
                 cover.append(((scored.value_2y >= scored.value_2y_p10) & (scored.value_2y <= scored.value_2y_p90))[ok])
             for pos, budget, obj in itertools.product(POS_GROUPS, BUDGETS, engine.OBJECTIVES):
                 spec = ProblemSpec(positions=pos, budget_eur=budget, target_league=target, objective=obj)
-                c = engine.candidates(spec, scored)
+                c = engine.fits(spec, engine.candidates(spec, scored))
                 c = c[c.realized_mult.notna()]  # can only grade players we can observe 2y later
                 if len(c) < 10:
                     continue

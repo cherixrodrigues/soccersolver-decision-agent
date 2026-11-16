@@ -5,6 +5,7 @@ fit model    : P(player plays >= 900 min in the 12 months after moving into leag
 solver       : MILP (scipy HiGHS) maximizing the objective under budget, squad size and eligibility constraints
 """
 import sys
+import json
 from datetime import date
 from pathlib import Path
 
@@ -121,11 +122,17 @@ def score(spec: ProblemSpec, c: pd.DataFrame, s: pd.DataFrame, models) -> pd.Dat
         c[f"g{int(q * 100)}"] = m.predict(X)
     c["p_fit"] = models["fit"].predict_proba(features(c, tl))[:, 1]
     c["p_success"] = models["success"].predict_proba(X)[:, 1]
+    c["p_fit_cal"] = calibrate_fit(c.p_fit)
     c["value_2y_p50"] = c.value_eur * np.exp(c.g50)
     c["value_2y_p10"] = c.value_eur * np.exp(c.g10)
     c["value_2y_p90"] = c.value_eur * np.exp(c.g90)
     c["objective"] = OBJECTIVES[spec.objective](c)
     return c
+
+
+def fits(spec: ProblemSpec, c: pd.DataFrame) -> pd.DataFrame:
+    """"Fits the target league" as a hard constraint: calibrated P(fit) >= min_fit."""
+    return c[c.p_fit_cal >= spec.min_fit] if spec.target_league else c
 
 
 OBJECTIVES = {"resale_value": lambda c: np.exp(c.g50),  # expected value multiple in 2y
@@ -159,29 +166,80 @@ def solve(spec: ProblemSpec, c: pd.DataFrame, k: int = 5) -> list[list[int]]:
     return sols
 
 
-def decide(spec: ProblemSpec, as_of: date | None = None) -> dict:
+def model_date(d: date) -> date:
+    """Models are retrained once a year, at the start of the summer window."""
+    return date(d.year if d >= date(d.year, 7, 1) else d.year - 1, 7, 1)
+
+
+BACKTEST = Path(__file__).resolve().parent.parent / "eval" / "backtest.json"
+
+
+def calibrate_fit(p: pd.Series) -> pd.Series:
+    """Map raw P(fit) through the reliability curve measured on held-out movers (eval/backtest.json)."""
+    if not BACKTEST.exists():
+        return p
+    bins = json.loads(BACKTEST.read_text())["fit_calibration"]["bins"]
+    return pd.Series(np.interp(p, [b["predicted"] for b in bins], [b["actual"] for b in bins]), index=p.index)
+
+
+def track_record(objective: str) -> dict | None:
+    """How picks with this objective did in the 2018-2023 backtest."""
+    if not BACKTEST.exists():
+        return None
+    for r in json.loads(BACKTEST.read_text())["summary"]:
+        if r["objective"] == objective and r["who"] == "agent":
+            return r
+
+
+FORMULATION = """maximize   Σ_i {obj}_i · x_i
+subject to Σ_i x_i = {n}                          (players to sign)
+           Σ_i value_i · x_i ≤ {budget}          (budget; market value as fee proxy)
+           P(fit in target league)_i ≥ {min_fit}          ("fits the league", when a target league is given)
+           x_i ∈ {{0,1}}, i ∈ eligible ({m} players: position, age, minutes ≥ {mins}{extra})
+solver     HiGHS MILP (scipy), top-5 distinct optima via no-good cuts"""
+
+
+def decide(spec: ProblemSpec, as_of: date | None = None, exclude: set[int] = frozenset()) -> dict:
     as_of = spec.as_of or as_of or LATEST
     with store.tool("snapshot", {"as_of": as_of}) as out:
         s = snap(as_of)
         out["players"] = len(s)
-    with store.tool("train_models", {"as_of": as_of}) as out:
-        models = train(as_of)
+    with store.tool("train_models", {"as_of": model_date(as_of)}) as out:
+        models = train(model_date(as_of))
         out.update(n_growth=models["n_growth"], n_fit=models["n_fit"])
-    with store.tool("filter_candidates", spec.model_dump(mode="json")) as out:
+    with store.tool("filter_candidates", spec.model_dump(mode="json") | {"excluded": len(exclude)}) as out:
         c = candidates(spec, s)
+        c = c[~c.player_id.isin(exclude)]  # memory: players the user already rejected for this mandate
         out["eligible"] = len(c)
     if c.empty:
         store.log("decision", "no_candidates", {"spec": spec.model_dump(mode="json")})
         return {"spec": spec, "as_of": as_of, "picks": [], "alternatives": [], "eligible": 0}
-    c = score(spec, c, s, models)
+    c = fits(spec, score(spec, c, s, models))
+    if c.empty:
+        store.log("decision", "no_candidates_after_fit", {"min_fit": spec.min_fit})
+        return {"spec": spec, "as_of": as_of, "picks": [], "alternatives": [], "eligible": 0,
+                "formulation": "", "track_record": None, "target_league_median_value": None}
     with store.tool("milp_solve", {"n": spec.n_players, "budget": spec.budget_eur}) as out:
         sols = solve(spec, c)
         out["solutions"] = len(sols)
-    cols = ["player_id", "name", "age", "position", "club_name", "league_id", "value_eur", "minutes_365",
-            "p_fit", "value_2y_p10", "value_2y_p50", "value_2y_p90", "objective", "url", "source",
-            "value_2y", "minutes_next"]  # last two = realized outcome, only shown in backtests
+    c["objective_pct"] = c.objective.rank(pct=True) * 100
+    cols = ["player_id", "name", "age", "position", "foot", "club_name", "league_id", "value_eur", "value_date",
+            "value_1y_ago", "minutes_365", "goals_365", "assists_365", "agent_name",
+            "p_fit", "p_fit_cal", "p_success", "value_2y_p10", "value_2y_p50", "value_2y_p90",
+            "objective", "objective_pct", "url", "source",
+            "value_2y", "minutes_next"]  # last two = realized outcome, only shown in replay/backtest
     best = c.loc[sols[0], cols] if sols else c.iloc[:0][cols]
+    extra = (f", leagues {spec.source_leagues}" if spec.source_leagues else "") + \
+            (f", age {spec.min_age or ''}-{spec.max_age or ''}" if spec.min_age or spec.max_age else "")
     memo = {"spec": spec, "as_of": as_of, "eligible": len(c),
+            "formulation": FORMULATION.format(
+                obj={"resale_value": "E[value_2y/value]", "immediate_impact": "P(fit)",
+                     "balanced": "P(success)"}[spec.objective],
+                n=spec.n_players, budget=f"{spec.budget_eur:,.0f} €" if spec.budget_eur else "∞",
+                m=len(c), mins=spec.min_minutes_365, extra=extra, min_fit=spec.min_fit if spec.target_league else "-"),
+            "track_record": track_record(spec.objective),
+            "target_league_median_value": float(_league_levels(s).get(spec.target_league, np.nan))
+            if spec.target_league else None,
             "picks": best.to_dict("records"),
             "alternatives": [c.loc[p, cols].to_dict("records") for p in sols[1:]],
             "objective_gap": float(c.loc[sols[0], "objective"].sum() - c.loc[sols[1], "objective"].sum())
