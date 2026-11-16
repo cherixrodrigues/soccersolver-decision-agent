@@ -1,0 +1,238 @@
+{
+  "decisions": 2304,
+  "years": [
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023
+  ],
+  "summary": [
+    {
+      "objective": "balanced",
+      "who": "agent",
+      "decisions": 768,
+      "median_mult": 1.423,
+      "mean_pct": 70.317,
+      "beat_median": 0.792,
+      "played": 0.76,
+      "success": 0.536
+    },
+    {
+      "objective": "balanced",
+      "who": "most_expensive",
+      "decisions": 768,
+      "median_mult": 0.7,
+      "mean_pct": 47.402,
+      "beat_median": 0.469,
+      "played": 0.708,
+      "success": 0.219
+    },
+    {
+      "objective": "balanced",
+      "who": "most_minutes",
+      "decisions": 768,
+      "median_mult": 0.667,
+      "mean_pct": 47.707,
+      "beat_median": 0.448,
+      "played": 0.854,
+      "success": 0.302
+    },
+    {
+      "objective": "balanced",
+      "who": "youngest",
+      "decisions": 768,
+      "median_mult": 1.5,
+      "mean_pct": 74.69,
+      "beat_median": 0.828,
+      "played": 0.594,
+      "success": 0.49
+    },
+    {
+      "objective": "immediate_impact",
+      "who": "agent",
+      "decisions": 768,
+      "median_mult": 0.566,
+      "mean_pct": 39.62,
+      "beat_median": 0.361,
+      "played": 0.811,
+      "success": 0.215
+    },
+    {
+      "objective": "immediate_impact",
+      "who": "most_expensive",
+      "decisions": 768,
+      "median_mult": 0.7,
+      "mean_pct": 47.402,
+      "beat_median": 0.469,
+      "played": 0.708,
+      "success": 0.219
+    },
+    {
+      "objective": "immediate_impact",
+      "who": "most_minutes",
+      "decisions": 768,
+      "median_mult": 0.667,
+      "mean_pct": 47.707,
+      "beat_median": 0.448,
+      "played": 0.854,
+      "success": 0.302
+    },
+    {
+      "objective": "immediate_impact",
+      "who": "youngest",
+      "decisions": 768,
+      "median_mult": 1.5,
+      "mean_pct": 74.69,
+      "beat_median": 0.828,
+      "played": 0.594,
+      "success": 0.49
+    },
+    {
+      "objective": "resale_value",
+      "who": "agent",
+      "decisions": 768,
+      "median_mult": 1.75,
+      "mean_pct": 77.997,
+      "beat_median": 0.854,
+      "played": 0.484,
+      "success": 0.432
+    },
+    {
+      "objective": "resale_value",
+      "who": "most_expensive",
+      "decisions": 768,
+      "median_mult": 0.7,
+      "mean_pct": 47.402,
+      "beat_median": 0.469,
+      "played": 0.708,
+      "success": 0.219
+    },
+    {
+      "objective": "resale_value",
+      "who": "most_minutes",
+      "decisions": 768,
+      "median_mult": 0.667,
+      "mean_pct": 47.707,
+      "beat_median": 0.448,
+      "played": 0.854,
+      "success": 0.302
+    },
+    {
+      "objective": "resale_value",
+      "who": "youngest",
+      "decisions": 768,
+      "median_mult": 1.5,
+      "mean_pct": 74.69,
+      "beat_median": 0.828,
+      "played": 0.594,
+      "success": 0.49
+    }
+  ],
+  "by_year": [
+    {
+      "year": 2018,
+      "mean_pct": 70.864,
+      "played": 0.674
+    },
+    {
+      "year": 2019,
+      "mean_pct": 62.21,
+      "played": 0.56
+    },
+    {
+      "year": 2020,
+      "mean_pct": 61.626,
+      "played": 0.656
+    },
+    {
+      "year": 2021,
+      "mean_pct": 55.847,
+      "played": 0.766
+    },
+    {
+      "year": 2022,
+      "mean_pct": 63.764,
+      "played": 0.75
+    },
+    {
+      "year": 2023,
+      "mean_pct": 61.556,
+      "played": 0.706
+    }
+  ],
+  "fit_calibration": {
+    "brier": 0.176,
+    "n": 20118,
+    "auc_on_real_movers": {
+      "fit_model": 0.794,
+      "minutes_last_12m": 0.731
+    },
+    "bins": [
+      {
+        "bin": "(0.0, 0.2]",
+        "n": 7342,
+        "predicted": 0.093,
+        "actual": 0.108
+      },
+      {
+        "bin": "(0.2, 0.4]",
+        "n": 4207,
+        "predicted": 0.296,
+        "actual": 0.293
+      },
+      {
+        "bin": "(0.4, 0.6]",
+        "n": 3302,
+        "predicted": 0.495,
+        "actual": 0.447
+      },
+      {
+        "bin": "(0.6, 0.8]",
+        "n": 2926,
+        "predicted": 0.7,
+        "actual": 0.613
+      },
+      {
+        "bin": "(0.8, 1.0]",
+        "n": 2341,
+        "predicted": 0.894,
+        "actual": 0.768
+      }
+    ]
+  },
+  "interval_80_coverage": 0.741,
+  "paired_vs_youngest": {
+    "resale_value": {
+      "pct_diff_mean": 3.31,
+      "pct_diff_ci95": [
+        1.46,
+        5.18
+      ],
+      "agent_better_share": 0.453,
+      "tie_share": 0.177,
+      "success_diff": -0.057
+    },
+    "immediate_impact": {
+      "pct_diff_mean": -35.07,
+      "pct_diff_ci95": [
+        -37.78,
+        -32.47
+      ],
+      "agent_better_share": 0.19,
+      "tie_share": 0.025,
+      "success_diff": -0.275
+    },
+    "balanced": {
+      "pct_diff_mean": -4.37,
+      "pct_diff_ci95": [
+        -6.94,
+        -1.69
+      ],
+      "agent_better_share": 0.469,
+      "tie_share": 0.026,
+      "success_diff": 0.047
+    }
+  }
+}

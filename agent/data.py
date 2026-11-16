@@ -35,6 +35,12 @@ v as (  -- latest market value in the 400 days before t
   from player_valuations
   where date <= $t and date > $t - interval 400 day
   group by 1),
+hist as (  -- momentum and peak, from history <= t only
+  select player_id,
+         arg_min(market_value_in_eur, abs(datediff('day', $t - interval 365 day, date)))
+           filter (where date between $t - interval 500 day and $t - interval 250 day) as value_1y_ago,
+         max(market_value_in_eur) as peak_value_eur
+  from player_valuations where date <= $t group by 1),
 a as (  -- last 365 days of play
   select player_id, sum(minutes_played) as minutes_365, count(*) as apps_365,
          sum(goals) as goals_365, sum(assists) as assists_365
@@ -59,7 +65,7 @@ select p.player_id, p.name, p.url, p.foot, p.height_in_cm, p.country_of_citizens
        datediff('year', p.date_of_birth, $t) as age,
        coalesce(pos.position, p.sub_position) as position,
        pos.position is null as position_from_profile,
-       v.value_eur, v.value_date, v.club_id, v.club_name, v.league_id,
+       v.value_eur, v.value_date, v.club_id, v.club_name, v.league_id, hist.value_1y_ago, hist.peak_value_eur,
        coalesce(a.minutes_365, 0) as minutes_365, coalesce(a.apps_365, 0) as apps_365,
        coalesce(a.goals_365, 0) as goals_365, coalesce(a.assists_365, 0) as assists_365,
        cv.club_value_eur, ll.league_median_value,
@@ -67,6 +73,7 @@ select p.player_id, p.name, p.url, p.foot, p.height_in_cm, p.country_of_citizens
 from v
 join players p using (player_id)
 left join a using (player_id)
+left join hist using (player_id)
 left join pos using (player_id)
 left join club_val cv on cv.club_id = v.club_id
 left join league_lvl ll on ll.league_id = v.league_id

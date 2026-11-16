@@ -41,6 +41,8 @@ def features(df: pd.DataFrame, target_level: pd.Series | float | None = None) ->
         "log_club_value": np.log1p(df.club_value_eur.fillna(0)),
         "log_league_level": np.log1p(df.league_median_value.fillna(0)),
         "height": df.height_in_cm,
+        "momentum_1y": np.log(df.value_eur / df.value_1y_ago),  # NaN if no value a year ago
+        "below_peak": np.log(df.peak_value_eur / df.value_eur),
         "position": pd.Categorical(df.position.where(df.position.isin(POSITIONS)), categories=POSITIONS),
     })
     if target_level is not None:
@@ -68,7 +70,7 @@ def _mover_rows(y: int, con) -> pd.DataFrame:
 
 
 def train(as_of: date):
-    """Train both models using only labels observable by as_of."""
+    """Train all models using only labels observable by as_of."""
     f = CACHE / f"models_{as_of}.joblib"
     if f.exists():
         return joblib.load(f)
@@ -81,12 +83,15 @@ def train(as_of: date):
     growth = {q: HistGradientBoostingRegressor(loss="quantile", quantile=q, max_iter=300,
                                                categorical_features="from_dtype", random_state=0).fit(Xg, yg)
               for q in (0.1, 0.5, 0.9)}
+    # success = the business definition of a good signing: held value at 2y AND played >= 900 min next season
+    success = HistGradientBoostingClassifier(max_iter=300, categorical_features="from_dtype", random_state=0)
+    success.fit(Xg, (g.value_2y >= g.value_eur) & (g.minutes_next >= 900))
     # fit: minutes label covers 12 months after the move
     f_years = [y for y in range(FIRST_YEAR, as_of.year) if date(y + 1, 6, 1) <= as_of]
     mv = pd.concat([_mover_rows(y, con) for y in f_years])
     fit = HistGradientBoostingClassifier(max_iter=300, categorical_features="from_dtype", random_state=0)
     fit.fit(features(mv, mv.target_level), mv.minutes_next >= 900)
-    models = {"growth": growth, "fit": fit, "as_of": as_of,
+    models = {"growth": growth, "success": success, "fit": fit, "as_of": as_of,
               "n_growth": len(g), "n_fit": len(mv), "years": (g_years, f_years)}
     joblib.dump(models, f)
     return models
@@ -115,13 +120,17 @@ def score(spec: ProblemSpec, c: pd.DataFrame, s: pd.DataFrame, models) -> pd.Dat
     for q, m in models["growth"].items():
         c[f"g{int(q * 100)}"] = m.predict(X)
     c["p_fit"] = models["fit"].predict_proba(features(c, tl))[:, 1]
+    c["p_success"] = models["success"].predict_proba(X)[:, 1]
     c["value_2y_p50"] = c.value_eur * np.exp(c.g50)
     c["value_2y_p10"] = c.value_eur * np.exp(c.g10)
     c["value_2y_p90"] = c.value_eur * np.exp(c.g90)
-    c["objective"] = {"resale_value": np.exp(c.g50),
-                      "immediate_impact": c.p_fit,
-                      "balanced": c.p_fit * np.exp(c.g50)}[spec.objective]
+    c["objective"] = OBJECTIVES[spec.objective](c)
     return c
+
+
+OBJECTIVES = {"resale_value": lambda c: np.exp(c.g50),  # expected value multiple in 2y
+              "immediate_impact": lambda c: c.p_fit,  # P(plays >= 900 min after the move)
+              "balanced": lambda c: c.p_success}  # P(holds value AND plays), learned directly
 
 
 def solve(spec: ProblemSpec, c: pd.DataFrame, k: int = 5) -> list[list[int]]:
