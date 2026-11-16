@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recruitment desk</title>
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="bar">
+    <a class="mark" href="#decide">Recruitment desk</a>
+    <nav aria-label="Sections">
+      <a href="#decide" data-route="decide">Decide</a>
+      <a href="#approvals" data-route="approvals">Approvals <span class="count" id="pending-count"></span></a>
+      <a href="#searches" data-route="searches">Standing searches</a>
+      <a href="#audit" data-route="audit">Audit log</a>
+      <a href="#evidence" data-route="evidence">Evidence</a>
+    </nav>
+    <p class="clock">Agent date <b id="clock">–</b></p>
+  </header>
+  <main id="view" tabindex="-1"></main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

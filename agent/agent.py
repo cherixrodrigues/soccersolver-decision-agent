@@ -57,10 +57,11 @@ def explain(memo: dict) -> str:
     text = _llm_text("explain", (
         "You are a sporting director's analyst. The optimizer has ALREADY decided: the players in `picks` are "
         "the decision. Explain it; never contradict, re-rank or second-guess it. "
-        "Write a memo in English, max 170 words, plain text, short paragraphs: 1) the recommendation (name the "
-        "pick), 2) why (cite the numbers), 3) main risk, 4) confidence (p_fit_cal, p_success, value interval, "
-        "backtest track record). Use ONLY numbers present in the JSON; never invent stats or players. "
-        "Mention data comes from Transfermarkt. Field meanings: p_fit_cal = probability he plays >=900 min after "
+        "Write exactly three short paragraphs in plain English, max 120 words in total, with NO headings, labels "
+        "or bullet points: first, who to sign and why, citing two or three numbers; second, the main risk; third, "
+        "how confident to be and why (fit and success probabilities, the two-year value range). Do not quote "
+        "backtest statistics, they are shown elsewhere. Use ONLY numbers present in the JSON; never invent stats "
+        "or players. Field meanings: p_fit_cal = probability he plays >=900 min after "
         "moving to the target league; p_success = probability he holds his value AND plays; objective_pct = "
         "percentile among eligible players (100 = best). Write for a club owner: NEVER print field names or "
         "snake_case; say 'fit probability 57%', 'top 1% of 40 eligible players', money as '€6.1M'."),
@@ -81,7 +82,7 @@ def draft_outreach(p: dict, spec: ProblemSpec) -> str:
         "representative of a football player, asking about availability and conditions. No promises, no "
         "figures. If the agency is unknown, address it to the player's club. Plain text, no subject line."),
         _json({"player": p["name"], "club": p["club_name"], "agency": p.get("agent_name"),
-               "position": p["position"], "our_league": spec.target_league}))
+               "position": p["position"], "our_league": specmod.LEAGUES.get(spec.target_league)}))
 
 
 def enqueue(kind: str, title: str, payload: dict, mandate_id: int | None = None) -> int:
@@ -127,15 +128,21 @@ def events_for(today: date) -> list[str]:
     return ev
 
 
+EVENT_TEXT = {"transfer_window_opens": "The transfer window has just opened.",
+              "transfer_deadline_week": "It is deadline week."}
+
+
 def _reason(p: dict, events: list[str]) -> str:
+    """Why this player surfaced now, in sentences a sporting director reads without a glossary."""
     bits = []
     if p.get("value_1y_ago") and p["value_eur"] < 0.8 * p["value_1y_ago"]:
-        bits.append(f"market value fell {1 - p['value_eur'] / p['value_1y_ago']:.0%} in 12 months "
-                    f"({p['value_1y_ago'] / 1e6:.1f}M → {p['value_eur'] / 1e6:.1f}M)")
-    bits.append(f"entered the top 3 for this mandate (objective percentile {p['objective_pct']:.0f})")
-    if events:
-        bits.append("event: " + ", ".join(events))
-    return "; ".join(bits)
+        bits.append(f"His market value fell {1 - p['value_eur'] / p['value_1y_ago']:.0%} in a year "
+                    f"(€{p['value_1y_ago'] / 1e6:.1f}M to €{p['value_eur'] / 1e6:.1f}M).")
+    ahead = ("every other eligible player" if p["objective_pct"] >= 99.5
+             else f"{p['objective_pct']:.0f}% of eligible players")
+    bits.append(f"He now ranks in the top three for this search, ahead of {ahead}.")
+    bits += [EVENT_TEXT.get(e, e) for e in events]
+    return " ".join(bits)
 
 
 def tick(today: date, trigger: str = "schedule") -> list[int]:

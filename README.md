@@ -35,14 +35,14 @@ python -m venv .venv && . .venv/bin/activate        # Windows: .venv\Scripts\act
 pip install -r requirements.txt
 python -m agent.download                             # 210 MB public dataset, ~1 min
 cp .env.example .env                                 # put your OPENROUTER_API_KEY in .env
-streamlit run app.py                                 # http://localhost:8501
+python -m agent.server                               # http://localhost:8000
 ```
 
 The first decision trains the models for that date (~45 s); later ones take ~5 s (cached). Measured on a clean clone: install + download + first decision ≈ 6 min.
 
 | Command | What it does |
 |---|---|
-| `streamlit run app.py` | Control panel: ask, approve/edit/reject, mandates, audit log, evaluation |
+| `python -m agent.server` | Control panel at http://localhost:8000: decide, approvals, standing searches, audit log, evidence |
 | `python -m agent.scheduler replay 2025-05-01` | Proactive mode on real history: one football week every 20 s |
 | `python -m agent.scheduler live` | Production mode: cron every day at 07:00 |
 | `python -m agent.evaluate backtest` | Re-runs the full backtest (~2 min) → `eval/backtest.json` |
@@ -56,7 +56,7 @@ The first decision trains the models for that date (~45 s); later ones take ~5 s
 
 ```mermaid
 flowchart LR
-    U([Sporting director]) -- "natural language" --> UI[Control panel<br/>Streamlit]
+    U([Sporting director]) -- "natural language" --> UI[Control panel<br/>FastAPI + plain HTML/JS]
     CRON([Scheduler<br/>cron · replay · window events]) -- tick --> ORCH
     UI -- ask / approve / edit / reject --> ORCH
 
@@ -102,7 +102,7 @@ flowchart LR
 | **Persistent memory & state** | SQLite: standing mandates; every player ever shown per mandate with the human verdict (rejected players are never proposed again); queue; clock |
 | **Real proactivity** | `agent/scheduler.py`: daily cron in production; weekly replay of real history for the demo. Calendar events (window opens, deadline week) are attached to the run; a proposal is created when a player new to the mandate enters its top 3, and the reason is spelled out (e.g. market value fell >20% in 12 months) |
 | **Human in the loop** | Every output is a proposal. Saving a mandate and sending outreach (the only irreversible action) happen only in `decide_item()` after *Approve*; drafts are editable |
-| **Observability** | `runs` (trigger, input, status, seconds, **cost per run**) and `events` (every tool call, LLM call with tokens and cost, decision, guardrail, human verdict). Panel tab *Audit log* |
+| **Observability** | `runs` (trigger, input, status, seconds, **cost per run**) and `events` (every tool call, LLM call with tokens and cost, decision, guardrail, human verdict). Control panel → *Audit log* |
 | **Evaluation** | `agent/evaluate.py`: decision backtest vs baselines, calibration on real transfers, NL test set |
 
 ### Why an LLM only at the edges
@@ -279,6 +279,7 @@ agent/agent.py      orchestrator: ask / tick / decide_item, memory, outbox
 agent/scheduler.py  cron (live) and replay proactivity
 agent/store.py      SQLite state + observability (runs, events, cost)
 agent/evaluate.py   backtest, calibration, NL test set
-app.py              control panel
+agent/server.py     HTTP API for the control panel
+web/                control panel: one HTML page, CSS, vanilla JS, hand-drawn SVG charts (no build step)
 eval/               results checked in
 ```
