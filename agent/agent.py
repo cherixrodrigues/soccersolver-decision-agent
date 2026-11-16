@@ -60,8 +60,10 @@ def explain(memo: dict) -> str:
         "Write a memo in English, max 170 words, plain text, short paragraphs: 1) the recommendation (name the "
         "pick), 2) why (cite the numbers), 3) main risk, 4) confidence (p_fit_cal, p_success, value interval, "
         "backtest track record). Use ONLY numbers present in the JSON; never invent stats or players. "
-        "Mention data comes from Transfermarkt. p_fit_cal = calibrated probability he plays >=900 min after "
-        "moving to the target league; objective_pct = percentile among eligible players (100 = best)."),
+        "Mention data comes from Transfermarkt. Field meanings: p_fit_cal = probability he plays >=900 min after "
+        "moving to the target league; p_success = probability he holds his value AND plays; objective_pct = "
+        "percentile among eligible players (100 = best). Write for a club owner: NEVER print field names or "
+        "snake_case; say 'fit probability 57%', 'top 1% of 40 eligible players', money as '€6.1M'."),
         _json(facts))
     # guardrail: the narrative must name the solver's pick, otherwise fall back to a deterministic memo
     if not all(p["name"].split()[-1] in text for p in memo["picks"]):
@@ -97,6 +99,10 @@ def ask(text: str, as_of: date | None = None) -> tuple[dict, int]:
         memo = engine.decide(spec, as_of)
         memo["explanation"] = explain(memo)
         names = ", ".join(p["name"] for p in memo["picks"]) or "nothing"
+        con = store.db()  # asking again replaces the still-pending shortlist for the same request
+        con.execute("update queue set status='superseded', decided=? where kind='shortlist' and status='pending' "
+                    "and json_extract(payload,'$.text')=?", (time.time(), text))
+        con.commit()
         qid = enqueue("shortlist", f"Shortlist: {names} — save as standing mandate?",
                       {"text": text, "spec": spec.model_dump(mode="json"), "memo": memo})
     return memo, qid
