@@ -62,7 +62,10 @@ JSON schema: {json.dumps(ProblemSpec.model_json_schema())}"""
 
 
 def _client():
-    return OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.environ["OPENROUTER_API_KEY"])
+    key = os.getenv("OPENROUTER_API_KEY")
+    if not key:
+        raise SystemExit("OPENROUTER_API_KEY is not set: copy .env.example to .env and add your key.")
+    return OpenAI(base_url=os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1"), api_key=key)
 
 
 def parse(text: str, retries: int = 1) -> ProblemSpec:

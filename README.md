@@ -38,7 +38,7 @@ cp .env.example .env                                 # put your OPENROUTER_API_K
 streamlit run app.py                                 # http://localhost:8501
 ```
 
-The first decision trains the models for that date (~20 s); later ones take ~5 s (cached).
+The first decision trains the models for that date (~45 s); later ones take ~5 s (cached). Measured on a clean clone: install + download + first decision ≈ 6 min.
 
 | Command | What it does |
 |---|---|
