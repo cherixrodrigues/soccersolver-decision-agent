@@ -103,10 +103,12 @@ def backtest(split: str = "all"):
         d = (sub["pct_mult"]["agent"] - sub["pct_mult"]["youngest"]).to_numpy()
         ds = (sub["success"]["agent"] - sub["success"]["youngest"]).to_numpy()
         boot = [rng.choice(d, len(d)).mean() for _ in range(2000)]
-        paired[obj] = {"pct_diff_mean": round(d.mean(), 2), "pct_diff_ci95": [round(np.percentile(boot, 2.5), 2),
-                                                                             round(np.percentile(boot, 97.5), 2)],
+        boot_s = [rng.choice(ds, len(ds)).mean() for _ in range(2000)]
+        paired[obj] = {"pct_diff_mean": round(d.mean(), 2),
+                       "pct_diff_ci95": [round(np.percentile(boot, 2.5), 2), round(np.percentile(boot, 97.5), 2)],
                        "agent_better_share": round((d > 0).mean(), 3), "tie_share": round((d == 0).mean(), 3),
-                       "success_diff": round(ds.mean(), 3)}
+                       "success_diff": round(ds.mean(), 3),
+                       "success_diff_ci95": [round(np.percentile(boot_s, 2.5), 3), round(np.percentile(boot_s, 97.5), 3)]}
     by_year = df[df.who == "agent"].groupby("year").agg(mean_pct=("pct_mult", "mean"), played=("played", "mean")).round(3)
     OUT.mkdir(exist_ok=True)
     df.to_csv(OUT / f"backtest_decisions{suffix}.csv", index=False)

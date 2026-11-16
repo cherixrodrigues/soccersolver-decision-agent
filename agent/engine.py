@@ -178,7 +178,8 @@ def model_date(d: date) -> date:
     return date(d.year if d >= date(d.year, 7, 1) else d.year - 1, 7, 1)
 
 
-BACKTEST = Path(__file__).resolve().parent.parent / "eval" / "backtest.json"
+# the numbers shown to users come from the held-out TEST seasons (2021-2023), never from the dev seasons
+BACKTEST = Path(__file__).resolve().parent.parent / "eval" / "backtest_test.json"
 
 
 CALIBRATION = BACKTEST.with_name("backtest_dev.json")  # dev years only, so test years stay untouched
