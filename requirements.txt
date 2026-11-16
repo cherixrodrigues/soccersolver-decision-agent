@@ -1,7 +1,6 @@
 duckdb
 pandas
 scikit-learn
-pulp
 pydantic
 openai
 streamlit

@@ -1,0 +1,198 @@
+"""Decision engine: point-in-time models + MILP. Everything here only sees data dated <= as_of.
+
+growth model : quantile GBMs (q10/q50/q90) of log(value in 2y / value now)
+fit model    : P(player plays >= 900 min in the 12 months after moving into league L), learned from real transfers
+solver       : MILP (scipy HiGHS) maximizing the objective under budget, squad size and eligibility constraints
+"""
+import sys
+from datetime import date
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+from scipy.optimize import Bounds, LinearConstraint, milp
+from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+
+from agent import data, store
+from agent.spec import ProblemSpec
+
+CACHE = data.DB.parent / "cache"
+LATEST = date(2026, 7, 1)  # dataset frozen 2026-07-06
+FIRST_YEAR = 2014  # lineups (positions) start 2013-07
+POSITIONS = list(ProblemSpec.model_fields["positions"].annotation.__args__[0].__args__)
+
+
+def snap(t: date) -> pd.DataFrame:
+    CACHE.mkdir(parents=True, exist_ok=True)
+    f = CACHE / f"snap_{t}.parquet"
+    if not f.exists():
+        data.snapshot(t).to_parquet(f)
+    return pd.read_parquet(f)
+
+
+def features(df: pd.DataFrame, target_level: pd.Series | float | None = None) -> pd.DataFrame:
+    X = pd.DataFrame({
+        "age": df.age,
+        "log_value": np.log1p(df.value_eur),
+        "minutes_365": df.minutes_365,
+        "apps_365": df.apps_365,
+        "ga_per90": (df.goals_365 + df.assists_365) / np.maximum(df.minutes_365, 90) * 90,
+        "log_club_value": np.log1p(df.club_value_eur.fillna(0)),
+        "log_league_level": np.log1p(df.league_median_value.fillna(0)),
+        "height": df.height_in_cm,
+        "position": pd.Categorical(df.position.where(df.position.isin(POSITIONS)), categories=POSITIONS),
+    })
+    if target_level is not None:
+        X["log_target_level"] = np.log1p(target_level)
+        X["level_jump"] = X.log_target_level - X.log_league_level
+    return X
+
+
+def _league_levels(s: pd.DataFrame) -> pd.Series:
+    return s.groupby("league_id").value_eur.median()
+
+
+def _mover_rows(y: int, con) -> pd.DataFrame:
+    """Players who moved into a covered league in summer y, with pre-move features and post-move minutes."""
+    t = date(y, 6, 1)
+    s = snap(t)
+    moves = con.execute("""
+        select distinct t.player_id, c.domestic_competition_id as to_league
+        from transfers t join clubs c on c.club_id = t.to_club_id
+        where t.transfer_date between ? and ? and t.from_club_id <> t.to_club_id""",
+                        [date(y, 6, 1), date(y, 9, 15)]).df()
+    m = s.merge(moves, on="player_id")
+    m["target_level"] = m.to_league.map(_league_levels(s))
+    return m.dropna(subset=["target_level"])
+
+
+def train(as_of: date):
+    """Train both models using only labels observable by as_of."""
+    f = CACHE / f"models_{as_of}.joblib"
+    if f.exists():
+        return joblib.load(f)
+    con = data.connect()
+    # growth: label at t+~2y must be known by as_of
+    g_years = [y for y in range(FIRST_YEAR, as_of.year) if date(y + 2, 10, 30) <= as_of]
+    g = pd.concat([snap(date(y, 7, 1)) for y in g_years])
+    g = g[(g.value_eur > 0) & g.value_2y.notna() & (g.minutes_365 > 0)]
+    Xg, yg = features(g), np.log(np.maximum(g.value_2y, 10_000) / g.value_eur)
+    growth = {q: HistGradientBoostingRegressor(loss="quantile", quantile=q, max_iter=300,
+                                               categorical_features="from_dtype", random_state=0).fit(Xg, yg)
+              for q in (0.1, 0.5, 0.9)}
+    # fit: minutes label covers 12 months after the move
+    f_years = [y for y in range(FIRST_YEAR, as_of.year) if date(y + 1, 6, 1) <= as_of]
+    mv = pd.concat([_mover_rows(y, con) for y in f_years])
+    fit = HistGradientBoostingClassifier(max_iter=300, categorical_features="from_dtype", random_state=0)
+    fit.fit(features(mv, mv.target_level), mv.minutes_next >= 900)
+    models = {"growth": growth, "fit": fit, "as_of": as_of,
+              "n_growth": len(g), "n_fit": len(mv), "years": (g_years, f_years)}
+    joblib.dump(models, f)
+    return models
+
+
+def candidates(spec: ProblemSpec, s: pd.DataFrame) -> pd.DataFrame:
+    c = s[s.position.isin(spec.positions) & (s.value_eur > 0) & (s.minutes_365 >= spec.min_minutes_365)]
+    if spec.budget_eur:
+        c = c[c.value_eur <= spec.budget_eur]
+    if spec.min_age:
+        c = c[c.age >= spec.min_age]
+    if spec.max_age:
+        c = c[c.age <= spec.max_age]
+    if spec.source_leagues:
+        c = c[c.league_id.isin(spec.source_leagues)]
+    if spec.foot:
+        c = c[c.foot == spec.foot]
+    return c.copy()
+
+
+def score(spec: ProblemSpec, c: pd.DataFrame, s: pd.DataFrame, models) -> pd.DataFrame:
+    levels = _league_levels(s)
+    target = levels.get(spec.target_league) if spec.target_league else None
+    tl = c.league_median_value if target is None else pd.Series(target, index=c.index)
+    X = features(c)
+    for q, m in models["growth"].items():
+        c[f"g{int(q * 100)}"] = m.predict(X)
+    c["p_fit"] = models["fit"].predict_proba(features(c, tl))[:, 1]
+    c["value_2y_p50"] = c.value_eur * np.exp(c.g50)
+    c["value_2y_p10"] = c.value_eur * np.exp(c.g10)
+    c["value_2y_p90"] = c.value_eur * np.exp(c.g90)
+    c["objective"] = {"resale_value": np.exp(c.g50),
+                      "immediate_impact": c.p_fit,
+                      "balanced": c.p_fit * np.exp(c.g50)}[spec.objective]
+    return c
+
+
+def solve(spec: ProblemSpec, c: pd.DataFrame, k: int = 5) -> list[list[int]]:
+    """Top-k distinct optimal squads via MILP (HiGHS) + no-good cuts.
+
+    max  sum_i obj_i x_i
+    s.t. sum_i x_i = n_players
+         sum_i value_i x_i <= budget          (market value as fee proxy, see README)
+         sum_{i in S_j} x_i <= n - 1          (exclude each previous solution S_j)
+         x_i in {0,1}
+    """
+    m = len(c)
+    rows = [LinearConstraint(np.ones(m), spec.n_players, spec.n_players)]
+    if spec.budget_eur:
+        rows.append(LinearConstraint(c.value_eur.to_numpy(), 0, spec.budget_eur))
+    sols = []
+    for _ in range(k):
+        r = milp(-c.objective.to_numpy(), constraints=rows, integrality=np.ones(m), bounds=Bounds(0, 1))
+        if r.status != 0:
+            break
+        pick = np.flatnonzero(r.x > 0.5)
+        sols.append(list(c.index[pick]))
+        cut = np.zeros(m)
+        cut[pick] = 1
+        rows.append(LinearConstraint(cut, 0, len(pick) - 1))
+    return sols
+
+
+def decide(spec: ProblemSpec, as_of: date | None = None) -> dict:
+    as_of = spec.as_of or as_of or LATEST
+    with store.tool("snapshot", {"as_of": as_of}) as out:
+        s = snap(as_of)
+        out["players"] = len(s)
+    with store.tool("train_models", {"as_of": as_of}) as out:
+        models = train(as_of)
+        out.update(n_growth=models["n_growth"], n_fit=models["n_fit"])
+    with store.tool("filter_candidates", spec.model_dump(mode="json")) as out:
+        c = candidates(spec, s)
+        out["eligible"] = len(c)
+    if c.empty:
+        store.log("decision", "no_candidates", {"spec": spec.model_dump(mode="json")})
+        return {"spec": spec, "as_of": as_of, "picks": [], "alternatives": [], "eligible": 0}
+    c = score(spec, c, s, models)
+    with store.tool("milp_solve", {"n": spec.n_players, "budget": spec.budget_eur}) as out:
+        sols = solve(spec, c)
+        out["solutions"] = len(sols)
+    cols = ["player_id", "name", "age", "position", "club_name", "league_id", "value_eur", "minutes_365",
+            "p_fit", "value_2y_p10", "value_2y_p50", "value_2y_p90", "objective", "url", "source",
+            "value_2y", "minutes_next"]  # last two = realized outcome, only shown in backtests
+    best = c.loc[sols[0], cols] if sols else c.iloc[:0][cols]
+    memo = {"spec": spec, "as_of": as_of, "eligible": len(c),
+            "picks": best.to_dict("records"),
+            "alternatives": [c.loc[p, cols].to_dict("records") for p in sols[1:]],
+            "objective_gap": float(c.loc[sols[0], "objective"].sum() - c.loc[sols[1], "objective"].sum())
+            if len(sols) > 1 else None,
+            "eligible_median_objective": float(c.objective.median()),
+            "models": {k: models[k] for k in ("n_growth", "n_fit", "years")}}
+    store.log("decision", "picks", {"picks": [p["name"] for p in memo["picks"]], "eligible": len(c)})
+    return memo
+
+
+if __name__ == "__main__":
+    from agent.spec import parse
+    sys.stdout.reconfigure(encoding="utf-8")
+
+    text = sys.argv[1] if len(sys.argv) > 1 else "we need a left back under 3M€ who fits LaLiga"
+    as_of = date.fromisoformat(sys.argv[2]) if len(sys.argv) > 2 else None
+    with store.run("cli", text):
+        m = decide(parse(text), as_of)
+    print(f"as_of {m['as_of']} | eligible {m['eligible']} | models {m['models']['n_growth']}/{m['models']['n_fit']}")
+    for p in m["picks"] + [a[0] for a in m["alternatives"]]:
+        print(f"{p['name']:<25} {p['age']:>3} {p['club_name'][:22]:<22} {p['league_id']:<5} "
+              f"{p['value_eur'] / 1e6:5.1f}M fit {p['p_fit']:.2f}  2y p50 {p['value_2y_p50'] / 1e6:5.1f}M "
+              f"[{p['value_2y_p10'] / 1e6:.1f}-{p['value_2y_p90'] / 1e6:.1f}]  real {p['value_2y'] and p['value_2y'] / 1e6}")
