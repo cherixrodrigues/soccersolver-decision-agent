@@ -1,6 +1,7 @@
 """Persistent state + observability: runs, every event (tool/LLM call, decision) with cost, approval queue."""
 import json
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -33,11 +34,21 @@ def put(k: str, v):
     con.commit()
 
 
+_con: sqlite3.Connection | None = None
+_lock = threading.RLock()
+
+
 def db():
-    con = sqlite3.connect(PATH)
-    con.row_factory = sqlite3.Row
-    con.executescript(SCHEMA)
-    return con
+    """One connection per process (two connections in one process deadlock on uncommitted writes).
+    WAL + timeout so the scheduler process and the control panel can write concurrently."""
+    global _con
+    with _lock:
+        if _con is None:
+            _con = sqlite3.connect(PATH, timeout=30, check_same_thread=False)
+            _con.row_factory = sqlite3.Row
+            _con.execute("pragma journal_mode=wal")
+            _con.executescript(SCHEMA)
+        return _con
 
 
 _current_run: int | None = None
@@ -52,12 +63,12 @@ def run(trigger: str, input: str):
                       (time.time(), trigger, input)).lastrowid
     con.commit()
     prev, _current_run = _current_run, rid
+    status = "error"
     try:
         yield rid
         status = "ok"
     except Exception as e:
         log("error", type(e).__name__, {"error": str(e)})
-        status = "error"
         raise
     finally:
         _current_run = prev
