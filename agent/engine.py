@@ -258,6 +258,8 @@ if __name__ == "__main__":
     as_of = date.fromisoformat(sys.argv[2]) if len(sys.argv) > 2 else None
     with store.run("cli", text):
         m = decide(parse(text), as_of)
+    if not m["picks"]:
+        sys.exit(f"as_of {m['as_of']}: no eligible player meets every constraint (budget, age, minutes, fit)")
     print(f"as_of {m['as_of']} | eligible {m['eligible']} | models {m['models']['n_growth']}/{m['models']['n_fit']}")
     for p in m["picks"] + [a[0] for a in m["alternatives"]]:
         print(f"{p['name']:<25} {p['age']:>3} {p['club_name'][:22]:<22} {p['league_id']:<5} "
