@@ -51,6 +51,25 @@ pos as (  -- most frequent position in starting lineups, last 2 years
   where type = 'starting_lineup' and position not in ('', 'Attack', 'Defender', 'Midfield', 'midfield')
     and date <= $t and date > $t - interval 730 day
   group by 1),
+a_prev as (  -- the 12 months before that: playing-time trend
+  select player_id, sum(minutes_played) as minutes_prev
+  from appearances where date <= $t - interval 365 day and date > $t - interval 730 day group by 1),
+starts as (
+  select player_id, count(*) as starts_365
+  from game_lineups where type = 'starting_lineup' and date <= $t and date > $t - interval 365 day group by 1),
+club_form as (  -- league games and points per game of each club, last 12 months
+  select cg.club_id, count(*) as club_league_games,
+         avg(case when cg.own_goals > cg.opponent_goals then 3 when cg.own_goals = cg.opponent_goals then 1 else 0 end) as club_ppg
+  from club_games cg join games g using (game_id)
+  where g.competition_type = 'domestic_league' and g.date <= $t and g.date > $t - interval 365 day
+  group by 1),
+league_mins as (  -- league minutes only, to compare with the club's league games
+  select a.player_id, sum(a.minutes_played) as league_minutes_365
+  from appearances a join games g using (game_id)
+  where g.competition_type = 'domestic_league' and a.date <= $t and a.date > $t - interval 365 day group by 1),
+moves as (
+  select player_id, count(*) as moves_3y
+  from transfers where transfer_date <= $t and transfer_date > $t - interval 1095 day group by 1),
 club_val as (select club_id, sum(value_eur) as club_value_eur from v group by 1),
 league_lvl as (select league_id, median(value_eur) as league_median_value from v group by 1),
 -- labels (future): only for training / backtest scoring
@@ -69,10 +88,18 @@ select p.player_id, p.name, p.url, p.foot, p.height_in_cm, p.country_of_citizens
        coalesce(a.minutes_365, 0) as minutes_365, coalesce(a.apps_365, 0) as apps_365,
        coalesce(a.goals_365, 0) as goals_365, coalesce(a.assists_365, 0) as assists_365,
        cv.club_value_eur, ll.league_median_value,
+       coalesce(a_prev.minutes_prev, 0) as minutes_prev, coalesce(starts.starts_365, 0) as starts_365,
+       cf.club_league_games, cf.club_ppg, coalesce(lm.league_minutes_365, 0) as league_minutes_365,
+       coalesce(moves.moves_3y, 0) as moves_3y,
        fut.value_2y, coalesce(fut_min.minutes_next, 0) as minutes_next
 from v
 join players p using (player_id)
 left join a using (player_id)
+left join a_prev using (player_id)
+left join starts using (player_id)
+left join club_form cf on cf.club_id = v.club_id
+left join league_mins lm using (player_id)
+left join moves using (player_id)
 left join hist using (player_id)
 left join pos using (player_id)
 left join club_val cv on cv.club_id = v.club_id

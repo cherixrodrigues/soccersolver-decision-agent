@@ -22,6 +22,8 @@ from agent.spec import ProblemSpec
 
 OUT = Path(__file__).resolve().parent.parent / "eval"
 YEARS = range(2018, 2024)  # 2y outcomes must exist before data ends (2026-06)
+# model choices are made on DEV only; TEST is scored once, after the model is frozen
+SPLITS = {"dev": range(2018, 2021), "test": range(2021, 2024), "all": YEARS}
 POS_GROUPS = [["Left-Back"], ["Right-Back"], ["Centre-Back"], ["Defensive Midfield", "Central Midfield"],
               ["Attacking Midfield"], ["Left Winger", "Right Winger"], ["Centre-Forward"], ["Goalkeeper"]]
 BUDGETS = [1e6, 3e6, 10e6, 30e6]
@@ -33,10 +35,12 @@ def pct_rank(series: pd.Series, value: float) -> float:
     return float((s < value).mean() * 100 + (s == value).mean() * 50) if len(s) else np.nan
 
 
-def backtest():
+def backtest(split: str = "all"):
+    years = SPLITS[split]
+    suffix = "" if split == "all" else f"_{split}"
     rows, calib, cover = [], [], []
     con = engine.data.connect()
-    for y in YEARS:
+    for y in years:
         t = date(y, 7, 1)
         s = engine.snap(t)
         models = engine.train(t)
@@ -105,15 +109,15 @@ def backtest():
                        "success_diff": round(ds.mean(), 3)}
     by_year = df[df.who == "agent"].groupby("year").agg(mean_pct=("pct_mult", "mean"), played=("played", "mean")).round(3)
     OUT.mkdir(exist_ok=True)
-    df.to_csv(OUT / "backtest_decisions.csv", index=False)
-    result = {"decisions": int((df.who == "agent").sum()), "years": list(YEARS),
+    df.to_csv(OUT / f"backtest_decisions{suffix}.csv", index=False)
+    result = {"decisions": int((df.who == "agent").sum()), "years": list(years), "split": split,
               "summary": summary.reset_index().to_dict("records"),
               "by_year": by_year.reset_index().to_dict("records"),
               "fit_calibration": {"brier": round(brier, 4), "n": len(cal), "auc_on_real_movers": auc,
                                   "bins": rel.reset_index().astype({"bin": str}).round(3).to_dict("records")},
               "interval_80_coverage": round(coverage, 3),
               "paired_vs_youngest": paired}
-    (OUT / "backtest.json").write_text(json.dumps(result, indent=2))
+    (OUT / f"backtest{suffix}.json").write_text(json.dumps(result, indent=2))
     print(summary.to_string(), "\n\nagent by year\n", by_year.to_string())
     print(f"\nfit calibration (Brier {brier:.3f}, n={len(cal)})\n{rel.round(3).to_string()}")
     print(f"80% value interval coverage: {coverage:.1%}\nAUC on real movers: {auc}")
@@ -145,7 +149,7 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
     with store.run("eval", what):
-        if what in ("backtest", "all"):
-            backtest()
+        if what in ("backtest", "all", "dev", "test"):
+            backtest(what if what in SPLITS else "all")
         if what in ("parse", "all"):
             parse_eval()

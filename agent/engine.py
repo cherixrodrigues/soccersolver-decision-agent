@@ -44,6 +44,12 @@ def features(df: pd.DataFrame, target_level: pd.Series | float | None = None) ->
         "height": df.height_in_cm,
         "momentum_1y": np.log(df.value_eur / df.value_1y_ago),  # NaN if no value a year ago
         "below_peak": np.log(df.peak_value_eur / df.value_eur),
+        # v2 (chosen on 2018-2020 decisions only): role in the team, trend, team strength, mobility
+        "league_minutes_share": (df.league_minutes_365 / (df.club_league_games * 90)).clip(upper=1.2),
+        "minutes_trend": np.log1p(df.minutes_365) - np.log1p(df.minutes_prev),
+        "starts_share": df.starts_365 / np.maximum(df.apps_365, 1),
+        "club_ppg": df.club_ppg,
+        "moves_3y": df.moves_3y,
         "position": pd.Categorical(df.position.where(df.position.isin(POSITIONS)), categories=POSITIONS),
     })
     if target_level is not None:
@@ -137,7 +143,8 @@ def fits(spec: ProblemSpec, c: pd.DataFrame) -> pd.DataFrame:
 
 OBJECTIVES = {"resale_value": lambda c: np.exp(c.g50),  # expected value multiple in 2y
               "immediate_impact": lambda c: c.p_fit,  # P(plays >= 900 min after the move)
-              "balanced": lambda c: c.p_success}  # P(holds value AND plays), learned directly
+              # equal weight to the two goals, as ranks within the eligible pool (chosen on 2018-2020 only)
+              "balanced": lambda c: c.p_success.rank(pct=True) + c.g50.rank(pct=True)}
 
 
 def solve(spec: ProblemSpec, c: pd.DataFrame, k: int = 5) -> list[list[int]]:
@@ -174,11 +181,14 @@ def model_date(d: date) -> date:
 BACKTEST = Path(__file__).resolve().parent.parent / "eval" / "backtest.json"
 
 
+CALIBRATION = BACKTEST.with_name("backtest_dev.json")  # dev years only, so test years stay untouched
+
+
 def calibrate_fit(p: pd.Series) -> pd.Series:
-    """Map raw P(fit) through the reliability curve measured on held-out movers (eval/backtest.json)."""
-    if not BACKTEST.exists():
+    """Map raw P(fit) through the reliability curve measured on held-out movers of the DEV years."""
+    if not CALIBRATION.exists():
         return p
-    bins = json.loads(BACKTEST.read_text())["fit_calibration"]["bins"]
+    bins = json.loads(CALIBRATION.read_text())["fit_calibration"]["bins"]
     return pd.Series(np.interp(p, [b["predicted"] for b in bins], [b["actual"] for b in bins]), index=p.index)
 
 
@@ -234,7 +244,7 @@ def decide(spec: ProblemSpec, as_of: date | None = None, exclude: set[int] = fro
     memo = {"spec": spec, "as_of": as_of, "eligible": len(c),
             "formulation": FORMULATION.format(
                 obj={"resale_value": "E[value_2y/value]", "immediate_impact": "P(fit)",
-                     "balanced": "P(success)"}[spec.objective],
+                     "balanced": "[rank P(success) + rank E[growth]]"}[spec.objective],
                 n=spec.n_players, budget=f"{spec.budget_eur:,.0f} €" if spec.budget_eur else "∞",
                 m=len(c), mins=spec.min_minutes_365, extra=extra, min_fit=spec.min_fit if spec.target_league else "-"),
             "track_record": track_record(spec.objective),
