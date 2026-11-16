@@ -68,8 +68,13 @@ def _client():
     return OpenAI(base_url=os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1"), api_key=key)
 
 
-def parse(text: str, retries: int = 1) -> ProblemSpec:
-    msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}]
+def parse(text: str, retries: int = 1, base: ProblemSpec | None = None) -> ProblemSpec:
+    """Formalize `text`. With `base`, `text` is a follow-up ("younger", "only left-footed") applied to that spec."""
+    user = text if base is None else (
+        f"Current ProblemSpec:\n{base.model_dump_json()}\n\nFollow-up instruction: {text}\n"
+        "Return the FULL updated ProblemSpec. Keep every field the instruction does not change. "
+        "Replace assumptions with the ones that still apply plus one per change you made.")
+    msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
     for attempt in range(retries + 1):
         t0 = time.perf_counter()
         r = _client().chat.completions.create(model=MODEL, messages=msgs, temperature=0,

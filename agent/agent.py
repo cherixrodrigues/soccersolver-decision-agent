@@ -94,19 +94,111 @@ def enqueue(kind: str, title: str, payload: dict, mandate_id: int | None = None)
     return qid
 
 
-def ask(text: str, as_of: date | None = None) -> tuple[dict, int]:
-    with store.run("user", text):
-        spec = specmod.parse(text)
-        memo = engine.decide(spec, as_of)
-        memo["explanation"] = explain(memo)
-        names = ", ".join(p["name"] for p in memo["picks"]) or "nothing"
-        con = store.db()  # asking again replaces the still-pending shortlist for the same request
-        con.execute("update queue set status='superseded', decided=? where kind='shortlist' and status='pending' "
-                    "and json_extract(payload,'$.text')=?", (time.time(), text))
-        con.commit()
-        qid = enqueue("shortlist", f"Shortlist: {names} — save as standing mandate?",
-                      {"text": text, "spec": spec.model_dump(mode="json"), "memo": memo})
+def _decide_and_propose(spec: ProblemSpec, text: str, as_of: date | None) -> tuple[dict, int]:
+    memo = engine.decide(spec, as_of)
+    memo["explanation"] = explain(memo)
+    memo["request"] = text
+    names = ", ".join(p["name"] for p in memo["picks"]) or "nothing"
+    con = store.db()  # a newer answer replaces the still-pending shortlist for the same request
+    con.execute("update queue set status='superseded', decided=? where kind='shortlist' and status='pending' "
+                "and json_extract(payload,'$.text')=?", (time.time(), text))
+    con.commit()
+    qid = enqueue("shortlist", f"Shortlist: {names} — save as standing mandate?",
+                  {"text": text, "spec": spec.model_dump(mode="json"), "memo": memo})
     return memo, qid
+
+
+def ask(text: str, as_of: date | None = None, trigger: str = "user") -> tuple[dict, int]:
+    with store.run(trigger, text):
+        return _decide_and_propose(specmod.parse(text), text, as_of)
+
+
+def refine(spec: dict, instruction: str, request: str, as_of: date | None = None,
+           trigger: str = "user") -> tuple[dict, int]:
+    """Follow-up in conversation: the LLM edits the previous formal problem, the optimizer re-solves it."""
+    with store.run(trigger, f"{request} → {instruction}"):
+        before = ProblemSpec.model_validate(spec)
+        after = specmod.parse(instruction, base=before)
+        changes = {k: [getattr(before, k), getattr(after, k)] for k in ProblemSpec.model_fields
+                   if k != "assumptions" and getattr(before, k) != getattr(after, k)}
+        store.log("decision", "spec_changed", changes)
+        memo, qid = _decide_and_propose(after, f"{request} → {instruction}", as_of)
+        memo["changes"] = changes
+    return memo, qid
+
+
+def decide_spec(spec: dict, label: str, as_of: date | None = None) -> tuple[dict, int]:
+    """Re-solve an explicit spec (e.g. a relaxation the human picked). No LLM in the decision."""
+    with store.run("user", label):
+        return _decide_and_propose(ProblemSpec.model_validate(spec), label, as_of)
+
+
+RELAX_TOOL = {"type": "function", "function": {
+    "name": "try_relaxation",
+    "description": "Re-run the search with some constraints changed. Returns how many players become eligible and "
+                   "the optimizer's top pick. Only pass the fields you want to change.",
+    "parameters": {"type": "object", "properties": {
+        "budget_eur": {"type": "number", "description": "New total budget in EUR"},
+        "max_age": {"type": "integer"}, "min_age": {"type": "integer"},
+        "min_fit": {"type": "number", "description": "Minimum probability of playing after the move, 0-1"},
+        "min_minutes_365": {"type": "integer", "description": "Minimum minutes in the last 12 months"},
+        "source_leagues": {"type": "array", "items": {"type": "string"}, "description": "[] = any league"},
+        "foot": {"type": ["string", "null"], "enum": ["left", "right", "both", None]}},
+        "additionalProperties": False}}}
+
+RELAX_SYSTEM = (
+    "A football recruitment search found no eligible player. Find the smallest changes that make it feasible, "
+    "so a sporting director can pick one. Call try_relaxation to test candidate changes, one or two constraints at "
+    "a time, starting with the least disruptive (lowering min_fit or minutes before raising budget a lot). "
+    "Test at most 5 changes. Then answer with JSON only: {\"options\": [{\"patch\": {...}, \"label\": "
+    "\"<plain English for a sporting director (no field names here or in why), max 12 words, e.g. 'Raise the budget to €4M' or 'Accept a 40% "
+    "chance he plays after the move' (min_fit is that chance); never use field names>\", \"why\": \"<one sentence citing the "
+    "observed eligible count and top pick, in plain English>\"}]} with at most 3 options that were observed to work, smallest change "
+    "first. Never invent results you did not observe.")
+
+
+def find_relaxations(spec: dict, as_of: date | None = None, max_steps: int = 6) -> list[dict]:
+    """Agent loop: the LLM decides which relaxations to test with a tool, then proposes the best ones."""
+    base = ProblemSpec.model_validate(spec)
+    msgs = [{"role": "system", "content": RELAX_SYSTEM},
+            {"role": "user", "content": f"Search: {base.model_dump_json(exclude={'assumptions'})}"}]
+    observed: dict[str, dict] = {}
+    with store.run("agent", f"find relaxations: {base.positions} budget {base.budget_eur}"):
+        for step in range(max_steps):
+            t0 = time.perf_counter()
+            r = specmod._client().chat.completions.create(
+                model=specmod.MODEL, messages=msgs, tools=[RELAX_TOOL], temperature=0,
+                tool_choice="auto" if step < max_steps - 1 else "none", extra_body={"usage": {"include": True}})
+            m = r.choices[0].message
+            u = r.usage.model_dump() if r.usage else {}
+            store.log("llm", "relax_step", {"step": step, "tool_calls": len(m.tool_calls or []), "text": m.content},
+                      cost_usd=u.get("cost") or 0.0, ms=int((time.perf_counter() - t0) * 1000))
+            msgs.append(m.model_dump(exclude_none=True))
+            if not m.tool_calls:
+                break
+            for call in m.tool_calls:
+                patch = json.loads(call.function.arguments or "{}")
+                try:
+                    trial = base.model_copy(update=patch)
+                    ProblemSpec.model_validate(trial.model_dump())
+                    res = engine.decide(trial, as_of)
+                    top = res["picks"][0] if res["picks"] else None
+                    out = {"eligible": res["eligible"], "top_pick": top and {
+                        "name": top["name"], "club": top["club_name"], "value_eur": top["value_eur"],
+                        "p_success": round(top["p_success"], 2)}}
+                except Exception as e:  # bad arguments from the model: tell it, don't crash the loop
+                    out = {"error": str(e)[:200]}
+                observed[json.dumps(patch, sort_keys=True)] = out
+                msgs.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(out, default=str)})
+        try:
+            text = (m.content or "").strip().removeprefix("```json").removesuffix("```")
+            options = json.loads(text[text.index("{"):]).get("options", [])
+        except (ValueError, AttributeError):
+            options = []
+        # guardrail: keep only options the loop actually tested and that really had candidates
+        kept = [o for o in options if observed.get(json.dumps(o.get("patch", {}), sort_keys=True), {}).get("eligible")]
+        store.log("guardrail", "relaxations_checked", {"proposed": len(options), "kept": len(kept)})
+    return [{**o, "spec": base.model_copy(update=o["patch"]).model_dump(mode="json")} for o in kept[:3]]
 
 
 def save_mandate(text: str, spec: dict) -> int:

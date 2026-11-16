@@ -8,3 +8,4 @@ fastapi
 uvicorn
 apscheduler
 python-dotenv
+mcp

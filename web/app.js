@@ -103,32 +103,71 @@ async function renderDecide() {
   if (lastMemo) drawMemo(lastMemo);
 }
 
-async function decide(e) {
-  e.preventDefault();
-  const btn = $("#go"), out = $("#result"), text = $("#q").value;
-  btn.disabled = true;
-  const steps = ["Reading your request…", "Scoring every eligible player…", "Solving the optimisation…", "Writing the decision memo…"];
+// one place that shows progress while the agent works, then draws the new memo
+async function work(steps, call) {
+  const out = $("#result");
+  document.querySelectorAll("#ask button, #result button").forEach((b) => (b.disabled = true));
   let i = 0;
   out.innerHTML = `<p class="working" id="working">${steps[0]}</p>`;
   const timer = setInterval(() => { i = Math.min(i + 1, steps.length - 1); $("#working") && ($("#working").textContent = steps[i]); }, 2200);
   try {
-    lastMemo = await api("/api/ask", { text, as_of: $("#asof").value || null });
-    lastMemo.request = text;
+    lastMemo = await call();
     drawMemo(lastMemo);
     refreshBar();
   } catch (err) {
     out.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
   } finally {
     clearInterval(timer);
-    btn.disabled = false;
+    document.querySelectorAll("#ask button").forEach((b) => (b.disabled = false));
   }
 }
+
+const DECIDE_STEPS = ["Reading your request…", "Scoring every eligible player…", "Solving the optimisation…", "Writing the decision memo…"];
+
+function decide(e) {
+  e.preventDefault();
+  const text = $("#q").value, as_of = $("#asof").value || null;
+  work(DECIDE_STEPS, () => api("/api/ask", { text, as_of }));
+}
+
+function refineMemo(e) {
+  e.preventDefault();
+  const m = lastMemo, instruction = $("#refine-q").value;
+  work(["Updating the problem…", "Scoring every eligible player…", "Solving the optimisation…", "Writing the decision memo…"],
+    () => api("/api/refine", { spec: m.spec, instruction, request: m.request, as_of: m.as_of }));
+}
+
+async function relax() {
+  const m = lastMemo, box = $("#relax");
+  box.innerHTML = `<p class="working">Testing the smallest changes that would make this possible…</p>`;
+  try {
+    const opts = await api("/api/relax", { spec: m.spec, as_of: m.as_of });
+    box.innerHTML = opts.length ? `<p>The agent tested several changes. These ones work, smallest first:</p>
+      <div class="relax-options">${opts.map((o, i) => `<button data-opt="${i}"><b>${esc(o.label)}</b><span>${esc(o.why)}</span></button>`).join("")}</div>`
+      : `<p>No small change made this search feasible. Try a different position or a much larger budget.</p>`;
+    box.querySelectorAll("[data-opt]").forEach((b) => b.addEventListener("click", () => {
+      const o = opts[+b.dataset.opt];
+      work(DECIDE_STEPS, () => api("/api/decide_spec", { spec: o.spec, label: `${m.request} → ${o.label}`, as_of: m.as_of }));
+    }));
+    refreshBar();
+  } catch (err) { box.innerHTML = `<p>${esc(err.message)}</p>`; }
+}
+
+const FIELD = { budget_eur: "Budget", max_age: "Maximum age", min_age: "Minimum age", positions: "Positions", foot: "Foot",
+  target_league: "Target league", source_leagues: "Buy from", objective: "Goal", min_fit: "Minimum chance he plays",
+  min_minutes_365: "Minimum minutes last year", n_players: "Players to sign" };
+const show = (k, v) => v == null || (Array.isArray(v) && !v.length) ? "any" : k === "budget_eur" ? money(v)
+  : k === "min_fit" ? pct(v) : k === "target_league" ? league(v) : Array.isArray(v) ? v.map((x) => LEAGUES[x] || x).join(", ") : String(v).replaceAll("_", " ");
+const changesLine = (m) => m.changes && Object.keys(m.changes).length ? `<p class="changed">What changed: ${
+  Object.entries(m.changes).map(([k, [a, b]]) => `${FIELD[k] || k} <s>${esc(show(k, a))}</s> ${esc(show(k, b))}`).join("; ")}.</p>` : "";
 
 function drawMemo(m) {
   const out = $("#result");
   if (!out) return;
   if (!m.picks.length) {
-    out.innerHTML = `<div class="empty">No player meets every constraint on ${day(m.as_of)}. Raise the budget, widen the age range or accept a lower fit threshold.</div>`;
+    out.innerHTML = `${changesLine(m)}<div class="empty"><p>No player meets every constraint on ${day(m.as_of)}.</p>
+      <div id="relax"><button class="primary" id="relax-go">Find the smallest change that works</button></div></div>`;
+    $("#relax-go").addEventListener("click", relax);
     return;
   }
   const p = m.picks[0];
@@ -139,6 +178,7 @@ function drawMemo(m) {
       <p>Two years later he was valued at <b>${money(p.value_2y)}</b> (${(p.value_2y / p.value_eur).toFixed(2)}× the price) and played <b>${Math.round(p.minutes_next || 0).toLocaleString("en")}</b> minutes in the following twelve months.</p></div>` : "";
   const tr = m.track_record;
   out.innerHTML = `
+    ${changesLine(m)}
     <article class="sheet">
       <div class="pitch-col">${pitch(p.position)}</div>
       <div>
@@ -176,7 +216,13 @@ function drawMemo(m) {
         <ul class="plain">${(m.spec.assumptions.length ? m.spec.assumptions : ["None. Everything came from your request."]).map((a) => `<li>${esc(a)}</li>`).join("")}</ul>
         <p class="note" style="margin-top:1rem">Want the agent to keep watching this? <a href="#approvals">Save it as a standing search</a> and it re-runs every week.</p>
       </section>
-    </div>`;
+    </div>
+    <form class="refine" id="refine">
+      <label for="refine-q">Not quite right? Tell the agent what to change.</label>
+      <div><input type="text" id="refine-q" placeholder="younger, only left-footed, up to €5M…" autocomplete="off">
+      <button class="primary">Refine</button></div>
+    </form>`;
+  $("#refine").addEventListener("submit", refineMemo);
 }
 
 // ---------------------------------------------------------------- Approvals
@@ -274,7 +320,7 @@ async function renderAudit() {
   const runs = await api("/api/runs");
   if (!here("audit")) return;
   const total = runs.reduce((a, r) => a + (r.cost_usd || 0), 0);
-  const label = { user: "You asked", schedule: "Scheduled run", cron: "Scheduled run", manual: "Manual run", human: "Your decision", eval: "Evaluation", cli: "Command line" };
+  const label = { user: "You asked", agent: "Agent loop", mcp: "Via MCP", schedule: "Scheduled run", cron: "Scheduled run", manual: "Manual run", human: "Your decision", eval: "Evaluation", cli: "Command line" };
   view.innerHTML = `<h1 class="page-title">Audit log</h1>
     <p class="lede">Every run of the agent, what triggered it, what it cost, and every step inside it. ${runs.length} runs, $${total.toFixed(4)} in language-model costs.</p>
     <div class="split"><div><table><thead><tr><th>When</th><th>Trigger</th><th>Input</th><th class="num">Seconds</th><th class="num">Cost</th></tr></thead><tbody>

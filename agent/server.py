@@ -70,6 +70,45 @@ def ask(body: Ask):
     return ok(memo)
 
 
+class Refine(BaseModel):
+    spec: dict
+    instruction: str
+    request: str
+    as_of: date | None = None
+
+
+@app.post("/api/refine")
+def refine(body: Refine):
+    if not body.instruction.strip():
+        raise HTTPException(400, "Say what to change, for example: younger, or only left-footed.")
+    with LOCK:
+        memo, qid = agent.refine(body.spec, body.instruction.strip(), body.request, body.as_of)
+    memo["queue_id"] = qid
+    memo["realized_available"] = memo["as_of"] <= date(2024, 6, 1)
+    return ok(memo)
+
+
+class SpecBody(BaseModel):
+    spec: dict
+    label: str = ""
+    as_of: date | None = None
+
+
+@app.post("/api/relax")
+def relax(body: SpecBody):
+    with LOCK:
+        return ok(agent.find_relaxations(body.spec, body.as_of))
+
+
+@app.post("/api/decide_spec")
+def decide_spec(body: SpecBody):
+    with LOCK:
+        memo, qid = agent.decide_spec(body.spec, body.label or "adjusted search", body.as_of)
+    memo["queue_id"] = qid
+    memo["realized_available"] = memo["as_of"] <= date(2024, 6, 1)
+    return ok(memo)
+
+
 @app.get("/api/queue")
 def queue():
     with LOCK:
