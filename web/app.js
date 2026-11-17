@@ -210,7 +210,7 @@ function drawMemo(m) {
         <p class="note">Ranked by the optimiser. Source for every player: Transfermarkt, via the public transfermarkt-datasets.</p>
       </section>
     </div>
-    <div class="cols">
+    <div class="cols stack">
       <section><h2>The problem it solved</h2><pre class="formula">${esc(m.formulation)}</pre></section>
       <section><h2>Assumptions it made</h2>
         <ul class="plain">${(m.spec.assumptions.length ? m.spec.assumptions : ["None. Everything came from your request."]).map((a) => `<li>${esc(a)}</li>`).join("")}</ul>

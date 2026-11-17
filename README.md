@@ -6,8 +6,11 @@ past, solves it with a MILP, explains the decision with a calibrated confidence 
 open**: every week it re-runs it and puts new candidates in an approval queue — with a drafted message to the player's
 real representative that only leaves after a human approves it.
 
-The LLM never picks a player. It translates language into maths and maths back into language. The decision is made by
-optimization over real Transfermarkt data, and every number links to its source.
+The LLM never picks a player. It translates language into maths, refines the problem in conversation ("younger",
+"only left-footed"), and when a search is impossible it runs a tool-calling loop to find the smallest change that
+works. The decision itself is an optimization over real Transfermarkt data, and every number links to its source.
+The same engine answers the agent's question too — *"which clubs fit my player?"* — and every tool is exposed over
+**MCP**, so Claude Desktop or Claude Code can use it directly.
 
 | | |
 |---|---|
@@ -23,6 +26,7 @@ a look-ahead leak in the data — see [What failed](#what-failed).
 
 ![Decision view](docs/decision.png)
 ![Evaluation view](docs/evaluation.png)
+![For agents view](docs/agents.png)
 
 ---
 
@@ -44,6 +48,8 @@ The first decision trains the models for that date (~45 s); later ones take ~5 s
 | Command | What it does |
 |---|---|
 | `python -m agent.server` | Control panel at http://localhost:8000: decide, approvals, standing searches, audit log, evidence |
+| `python -m agent.mcp_server` | MCP server (stdio). Add it to Claude Code: `claude mcp add recruitment -- <repo>/.venv/bin/python -m agent.mcp_server` (Windows: `.venv\Scripts\python`) |
+| `python -m agent.reverse "Ilya Zabarnyi" 2021-07-01` | Reverse mode: clubs that fit a player; without arguments, re-runs its validation |
 | `python -m agent.scheduler replay 2025-05-01` | Proactive mode on real history: one football week every 20 s |
 | `python -m agent.scheduler live` | Production mode: cron every day at 07:00 |
 | `python -m agent.evaluate dev` / `test` | Backtest on the development (2018–2020) or held-out test (2021–2023) seasons, ~1 min each → `eval/backtest_{dev,test}.json` |
@@ -57,15 +63,19 @@ The first decision trains the models for that date (~45 s); later ones take ~5 s
 
 ```mermaid
 flowchart LR
-    U([Sporting director]) -- "natural language" --> UI[Control panel<br/>FastAPI + plain HTML/JS]
+    U([Sporting director<br/>or player's agent]) -- "natural language" --> UI[Control panel<br/>FastAPI + plain HTML/JS]
+    MCPC([Claude Desktop / Code]) -- MCP --> MCPS[agent/mcp_server.py]
     CRON([Scheduler<br/>cron · replay · window events]) -- tick --> ORCH
-    UI -- ask / approve / edit / reject --> ORCH
+    UI -- ask / refine / approve / reject --> ORCH
+    MCPS --> ORCH
 
     subgraph ORCH[Orchestrator · agent/agent.py]
       direction TB
-      P[1 · Formalize<br/>LLM → ProblemSpec] --> S[2 · Snapshot as of date<br/>no look-ahead]
+      P[1 · Formalize or refine<br/>LLM → ProblemSpec] --> S[2 · Snapshot as of date<br/>no look-ahead]
       S --> M[3 · Score<br/>growth q10/q50/q90 · P success · P fit]
       M --> O[4 · Solve<br/>MILP HiGHS · top-5 optima]
+      O -- infeasible --> R[Agent loop<br/>LLM calls try_relaxation ≤5×]
+      R --> O
       O --> E[5 · Explain<br/>LLM grounded on numbers + guardrail]
       E --> Q[6 · Propose<br/>approval queue]
     end
@@ -75,6 +85,7 @@ flowchart LR
       DB[(Transfermarkt DuckDB<br/>dcaribou · CC0)]
       ML[Point-in-time models<br/>sklearn GBMs]
       SOLV[scipy.optimize.milp]
+      REV[reverse.py<br/>clubs for a player]
     end
 
     subgraph MEM[Persistent memory & state · SQLite]
@@ -85,10 +96,12 @@ flowchart LR
     end
 
     P -.-> LLM
+    R -.-> LLM
     E -.-> LLM
     S -.-> DB
     M -.-> ML
     O -.-> SOLV
+    ORCH -.-> REV
     Q --> QU
     ORCH --> LOG
     ORCH <--> SEEN
@@ -99,19 +112,27 @@ flowchart LR
 | Requirement | Where |
 |---|---|
 | **Orchestrator** | `agent/agent.py` — `ask()`, `tick()`, `decide_item()`; each is a logged *run* |
-| **Tools** | `snapshot`, `train_models`, `filter_candidates`, `milp_solve`, LLM `parse_spec` / `explain` / `draft_outreach` — each call logged with args, result, latency, cost (`agent/store.py: tool()`) |
+| **Tools / MCP** | Internal: `snapshot`, `train_models`, `filter_candidates`, `milp_solve`, `try_relaxation`, `find_player`, `score_clubs`, LLM `parse_spec` / `explain` / `draft_outreach` — each call logged with args, result, latency, cost. External: `agent/mcp_server.py` exposes `decide`, `refine`, `find_relaxations`, `clubs_for_player`, `evidence`, `pending_approvals` to any MCP client |
 | **Persistent memory & state** | SQLite: standing mandates; every player ever shown per mandate with the human verdict (rejected players are never proposed again); queue; clock |
 | **Real proactivity** | `agent/scheduler.py`: daily cron in production; weekly replay of real history for the demo. Calendar events (window opens, deadline week) are attached to the run; a proposal is created when a player new to the mandate enters its top 3, and the reason is spelled out (e.g. market value fell >20% in 12 months) |
 | **Human in the loop** | Every output is a proposal. Saving a mandate and sending outreach (the only irreversible action) happen only in `decide_item()` after *Approve*; drafts are editable |
 | **Observability** | `runs` (trigger, input, status, seconds, **cost per run**) and `events` (every tool call, LLM call with tokens and cost, decision, guardrail, human verdict). Control panel → *Audit log* |
 | **Evaluation** | `agent/evaluate.py`: decision backtest vs baselines, calibration on real transfers, NL test set |
 
-### Why an LLM only at the edges
+### Where the LLM decides, and where it may not
 
-LLM text cannot be backtested, and a model that "recommends" a player is a confident guess. So the LLM does the two
-things it is good at — parsing intent (with every interpretation recorded as an explicit *assumption*) and writing a
-memo — and the decision is a reproducible optimization. A guardrail rejects any memo that does not name the
-optimizer's pick (this happened during development: the LLM "corrected" the solver; see *What failed*).
+LLM text cannot be backtested, and a model that "recommends" a player is a confident guess. So the LLM:
+
+* **formalizes and refines** the problem, recording every interpretation as an explicit *assumption* and showing
+  what changed on each follow-up;
+* **runs a bounded agent loop when a search is infeasible** (`find_relaxations`): it chooses which relaxations to
+  test with the `try_relaxation` tool (budget, age, minutes, fit threshold), reads the results and proposes at most
+  three. A guardrail drops any option the loop did not actually observe working. Typical run: 5 tool calls in one
+  step, ~13 s, ~$0.001;
+* **writes** the memo and the outreach draft.
+
+It never ranks players. A guardrail rejects any memo that does not name the optimizer's pick (this happened during
+development: the LLM "corrected" the solver; see *What failed*).
 
 ---
 
@@ -232,6 +253,25 @@ AUC 0.793 vs 0.725 for minutes played last year. 80% value intervals cover 76% o
 
 ---
 
+## For agents: the reverse question (AgentSolver)
+
+`agent/reverse.py`: *"I represent this player — which clubs fit him?"* Same snapshot and fit model, roles swapped.
+Every club whose league has match data that season gets: the chance he plays there (fit model), the room in his role
+(share of the role's league minutes already covered — a 3-5-2 wing-back counts as cover for left-back), and whether
+it has paid at least 70% of his value for one player in the last three years (real fees).
+
+Validated on ~1,200 real summer moves 2018–2023 (weights set before evaluating, `eval/reverse_eval.json`):
+
+| Ranking of ~240 clubs | Median position of the club he joined | In top 10 | In top 50 |
+|---|---|---|---|
+| **Agent** | **52** | **11%** | **49%** |
+| Clubs of similar squad value | 110 | 9% | 32% |
+| Random | 121 | 4% | 22% |
+
+A shortlist to start calls, not a forecast of where he signs: wages, contracts and timing are not in public data.
+
+---
+
 ## Sources (rule zero: no mock data)
 
 | Data | Source | Used for |
@@ -261,6 +301,7 @@ Every player shown links to his Transfermarkt profile; every snapshot row carrie
 | 900 minutes = "he played" | Goalkeepers (one starter), players signed as depth on purpose |
 | "Fits league L" ≈ played after moving into L historically | The buying club is atypical for its league (a top-3 club vs a relegation side) |
 | League strength = median market value | Leagues with inflated or deflated valuations (Saudi Pro League, MLS) |
+| Line-up position = role | Back-three systems: a wing-back may be logged as midfield, so "room in his role" can be overstated |
 | Past summers predict this summer | Shocks: COVID (2019 decisions graded in 2021 were the worst year) |
 
 ---
@@ -307,8 +348,8 @@ Every player shown links to his Transfermarkt profile; every snapshot row carrie
 
 * What does SoccerSolver's xTV predict that market value doesn't? It is the natural replacement for the growth model
   and the fee proxy.
-* Who is the user: a sporting director (one mandate, deep) or an agency (many players, reverse question:
-  *which clubs fit my player?* — same engine with roles swapped, suited to AgentSolver)?
+* Both sides are built (club: *who should we sign?*; agent: *which clubs fit my player?*). Which one pays first, and
+  should the reverse ranking learn from AgentSolver's own deal outcomes instead of public moves?
 * Is 2-year value + playing time the right definition of a "good signing" for your clients, or is it sporting impact?
 
 ## Repository
@@ -320,7 +361,9 @@ agent/engine.py     models, scoring, fit constraint, MILP, decision memo
 agent/agent.py      orchestrator: ask / tick / decide_item, memory, outbox
 agent/scheduler.py  cron (live) and replay proactivity
 agent/store.py      SQLite state + observability (runs, events, cost)
-agent/evaluate.py   backtest, calibration, NL test set
+agent/evaluate.py   backtest (dev / test seasons), calibration, NL test set
+agent/reverse.py    reverse mode: clubs for a player, and its validation
+agent/mcp_server.py MCP server exposing the agent's tools
 agent/server.py     HTTP API for the control panel
 web/                control panel: one HTML page, CSS, vanilla JS, hand-drawn SVG charts (no build step)
 eval/               results checked in

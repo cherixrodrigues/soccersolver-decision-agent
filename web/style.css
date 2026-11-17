@@ -105,6 +105,7 @@ button[disabled] { opacity: .55; cursor: progress; }
 
 /* grid children may shrink below their content (pre/table), so wide blocks scroll instead of widening the page */
 .sheet > *, .cols > *, .proposal > *, .split > *, .charts > * { min-width: 0; }
+.cols.stack { grid-template-columns: 1fr; }
 .cols { display: grid; grid-template-columns: 1.15fr 1fr; gap: clamp(1.5rem, 4vw, 3.5rem); margin-top: 2.2rem; }
 .memo p { max-width: 68ch; }
 .note { color: var(--ink-2); font-size: .92rem; max-width: 68ch; }
