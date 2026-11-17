@@ -25,16 +25,35 @@ def source_tag(con) -> str:
 
 SNAPSHOT_SQL = """
 with
-v as (  -- latest market value in the 400 days before t
+v0 as (  -- latest market value in the 400 days before t
+  -- NB: player_valuations.current_club_id and player_club_domestic_competition_id hold the player's club/league
+  -- of TODAY on every row (look-ahead). Only current_club_name is as-of the valuation date. Never use the ids.
   select player_id,
          arg_max(market_value_in_eur, date) as value_eur,
          max(date) as value_date,
-         arg_max(current_club_id, date) as club_id,
-         arg_max(current_club_name, date) as club_name,
-         arg_max(player_club_domestic_competition_id, date) as league_id
+         arg_max(current_club_name, date) as club_name_at_t
   from player_valuations
   where date <= $t and date > $t - interval 400 day
   group by 1),
+last_app as (  -- the club that last fielded him before t (dated fact)
+  select player_id, arg_max(cast(player_club_id as varchar), date) as app_club, max(date) as app_date
+  from appearances where date <= $t and date > $t - interval 365 day group by 1),
+last_move as (  -- a transfer registered after that game but before t wins
+  select player_id, arg_max(cast(to_club_id as varchar), transfer_date) as move_club, max(transfer_date) as move_date
+  from transfers where transfer_date <= $t group by 1),
+club_by_name as (select name, min(cast(club_id as varchar)) as club_id from clubs group by 1),
+v1 as (
+  select v0.*,
+         case when lm.move_date > coalesce(la.app_date, date '1900-01-01') then lm.move_club
+              else coalesce(la.app_club, cbn.club_id) end as club_id
+  from v0
+  left join last_app la using (player_id)
+  left join last_move lm using (player_id)
+  left join club_by_name cbn on cbn.name = v0.club_name_at_t),
+v as (
+  select v1.*, coalesce(c.name, v1.club_name_at_t) as club_name,
+         c.domestic_competition_id as league_id   -- league of the club at t; NULL = league not covered
+  from v1 left join clubs c on cast(c.club_id as varchar) = v1.club_id),
 hist as (  -- momentum and peak, from history <= t only
   select player_id,
          arg_min(market_value_in_eur, abs(datediff('day', $t - interval 365 day, date)))
@@ -58,7 +77,7 @@ starts as (
   select player_id, count(*) as starts_365
   from game_lineups where type = 'starting_lineup' and date <= $t and date > $t - interval 365 day group by 1),
 club_form as (  -- league games and points per game of each club, last 12 months
-  select cg.club_id, count(*) as club_league_games,
+  select cast(cg.club_id as varchar) as club_id, count(*) as club_league_games,
          avg(case when cg.own_goals > cg.opponent_goals then 3 when cg.own_goals = cg.opponent_goals then 1 else 0 end) as club_ppg
   from club_games cg join games g using (game_id)
   where g.competition_type = 'domestic_league' and g.date <= $t and g.date > $t - interval 365 day
@@ -125,6 +144,9 @@ if __name__ == "__main__":
     assert len(df) > 10_000, len(df)
     assert df["value_date"].max().date() <= date(2021, 7, 1), "leak: valuation after t"
     assert df["position"].notna().mean() > 0.95
+    # club and league must be those of 2021, not today's (valuation club ids leak the future: Alba -> Inter Miami)
+    alba = df[df.name == "Jordi Alba"].iloc[0]
+    assert (alba.club_name, alba.league_id) == ("FC Barcelona", "ES1"), (alba.club_name, alba.league_id)
     lb = df[(df.position == "Left-Back") & (df.value_eur <= 3_000_000) & (df.league_id == "ES1")]
     print(len(df), "players;", len(lb), "LaLiga left-backs <=3M on 2021-07-01")
     print(lb.sort_values("minutes_365", ascending=False)
