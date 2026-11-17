@@ -29,17 +29,19 @@ v0 as (  -- latest market value in the 400 days before t
   -- NB: player_valuations.current_club_id and player_club_domestic_competition_id hold the player's club/league
   -- of TODAY on every row (look-ahead). Only current_club_name is as-of the valuation date. Never use the ids.
   select player_id,
-         arg_max(market_value_in_eur, date) as value_eur,
+         arg_max(market_value_in_eur, (date, market_value_in_eur)) as value_eur,  -- (key, tiebreak): deterministic
          max(date) as value_date,
-         arg_max(current_club_name, date) as club_name_at_t
+         arg_max(current_club_name, (date, current_club_name)) as club_name_at_t
   from player_valuations
   where date <= $t and date > $t - interval 400 day
   group by 1),
 last_app as (  -- the club that last fielded him before t (dated fact)
-  select player_id, arg_max(cast(player_club_id as varchar), date) as app_club, max(date) as app_date
+  select player_id, arg_max(cast(player_club_id as varchar), (date, cast(player_club_id as varchar))) as app_club,
+         max(date) as app_date
   from appearances where date <= $t and date > $t - interval 365 day group by 1),
 last_move as (  -- a transfer registered after that game but before t wins
-  select player_id, arg_max(cast(to_club_id as varchar), transfer_date) as move_club, max(transfer_date) as move_date
+  select player_id, arg_max(cast(to_club_id as varchar), (transfer_date, cast(to_club_id as varchar))) as move_club,
+         max(transfer_date) as move_date
   from transfers where transfer_date <= $t group by 1),
 club_by_name as (select name, min(cast(club_id as varchar)) as club_id from clubs group by 1),
 v1 as (
@@ -56,7 +58,7 @@ v as (
   from v1 left join clubs c on cast(c.club_id as varchar) = v1.club_id),
 hist as (  -- momentum and peak, from history <= t only
   select player_id,
-         arg_min(market_value_in_eur, abs(datediff('day', $t - interval 365 day, date)))
+         arg_min(market_value_in_eur, (abs(datediff('day', $t - interval 365 day, date)), date, market_value_in_eur))
            filter (where date between $t - interval 500 day and $t - interval 250 day) as value_1y_ago,
          max(market_value_in_eur) as peak_value_eur
   from player_valuations where date <= $t group by 1),
@@ -64,12 +66,14 @@ a as (  -- last 365 days of play
   select player_id, sum(minutes_played) as minutes_365, count(*) as apps_365,
          sum(goals) as goals_365, sum(assists) as assists_365
   from appearances where date <= $t and date > $t - interval 365 day group by 1),
-pos as (  -- most frequent position in starting lineups, last 2 years
-  select player_id, mode(position) as position
+pos_n as (
+  select player_id, position, count(*) as n, max(date) as last_start
   from game_lineups
   where type = 'starting_lineup' and position not in ('', 'Attack', 'Defender', 'Midfield', 'midfield')
     and date <= $t and date > $t - interval 730 day
-  group by 1),
+  group by 1, 2),
+pos as (  -- most frequent starting position, last 2 years; ties -> most recent, then name (mode() is not deterministic)
+  select player_id, arg_max(position, (n, last_start, position)) as position from pos_n group by 1),
 a_prev as (  -- the 12 months before that: playing-time trend
   select player_id, sum(minutes_played) as minutes_prev
   from appearances where date <= $t - interval 365 day and date > $t - interval 730 day group by 1),
@@ -78,7 +82,7 @@ starts as (
   from game_lineups where type = 'starting_lineup' and date <= $t and date > $t - interval 365 day group by 1),
 club_form as (  -- league games and points per game of each club, last 12 months
   select cast(cg.club_id as varchar) as club_id, count(*) as club_league_games,
-         avg(case when cg.own_goals > cg.opponent_goals then 3 when cg.own_goals = cg.opponent_goals then 1 else 0 end) as club_ppg
+         round(avg(case when cg.own_goals > cg.opponent_goals then 3 when cg.own_goals = cg.opponent_goals then 1 else 0 end), 6) as club_ppg
   from club_games cg join games g using (game_id)
   where g.competition_type = 'domestic_league' and g.date <= $t and g.date > $t - interval 365 day
   group by 1),
@@ -89,11 +93,13 @@ league_mins as (  -- league minutes only, to compare with the club's league game
 moves as (
   select player_id, count(*) as moves_3y
   from transfers where transfer_date <= $t and transfer_date > $t - interval 1095 day group by 1),
-club_val as (select club_id, sum(value_eur) as club_value_eur from v group by 1),
+-- parallel float sums are not bit-identical across runs; integer-rounded sums are
+club_val as (select club_id, sum(round(value_eur)::bigint) as club_value_eur from v group by 1),
 league_lvl as (select league_id, median(value_eur) as league_median_value from v group by 1),
 -- labels (future): only for training / backtest scoring
 fut as (
-  select player_id, arg_min(market_value_in_eur, abs(datediff('day', $t + interval 730 day, date))) as value_2y
+  select player_id,
+         arg_min(market_value_in_eur, (abs(datediff('day', $t + interval 730 day, date)), date, market_value_in_eur)) as value_2y
   from player_valuations
   where date between $t + interval 610 day and $t + interval 850 day group by 1),
 fut_min as (
@@ -126,6 +132,7 @@ left join league_lvl ll on ll.league_id = v.league_id
 left join fut using (player_id)
 left join fut_min using (player_id)
 where p.date_of_birth is not null
+order by p.player_id  -- stable row order: GBM early-stopping splits depend on it
 """
 
 

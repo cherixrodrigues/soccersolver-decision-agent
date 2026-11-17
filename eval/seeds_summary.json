@@ -1,0 +1,90 @@
+{
+  "seeds": [
+    "0",
+    "1",
+    "2",
+    "3",
+    "4"
+  ],
+  "by_strategy": [
+    {
+      "who": "agent",
+      "success_mean": 0.615,
+      "success_min": 0.536,
+      "success_max": 0.672,
+      "median_mult_mean": 1.933,
+      "played_mean": 0.774,
+      "decisions_mean": 321.6
+    },
+    {
+      "who": "most_expensive",
+      "success_mean": 0.127,
+      "success_min": 0.122,
+      "success_max": 0.132,
+      "median_mult_mean": 0.493,
+      "played_mean": 0.849,
+      "decisions_mean": 321.6
+    },
+    {
+      "who": "most_minutes",
+      "success_mean": 0.216,
+      "success_min": 0.202,
+      "success_max": 0.229,
+      "median_mult_mean": 0.5,
+      "played_mean": 0.883,
+      "decisions_mean": 321.6
+    },
+    {
+      "who": "youngest",
+      "success_mean": 0.511,
+      "success_min": 0.464,
+      "success_max": 0.547,
+      "median_mult_mean": 1.44,
+      "played_mean": 0.645,
+      "decisions_mean": 321.6
+    }
+  ],
+  "gap_vs_youngest": {
+    "mean": 0.104,
+    "min": 0.0,
+    "max": 0.167,
+    "per_seed": [
+      {
+        "seed": "0",
+        "success_gap": 0.128,
+        "ci_low": 0.057,
+        "ci_high": 0.202,
+        "fit_auc": 0.791
+      },
+      {
+        "seed": "1",
+        "success_gap": 0.106,
+        "ci_low": 0.037,
+        "ci_high": 0.178,
+        "fit_auc": 0.793
+      },
+      {
+        "seed": "2",
+        "success_gap": 0.167,
+        "ci_low": 0.101,
+        "ci_high": 0.237,
+        "fit_auc": 0.791
+      },
+      {
+        "seed": "3",
+        "success_gap": 0.119,
+        "ci_low": 0.051,
+        "ci_high": 0.186,
+        "fit_auc": 0.788
+      },
+      {
+        "seed": "4",
+        "success_gap": 0.0,
+        "ci_low": -0.068,
+        "ci_high": 0.068,
+        "fit_auc": 0.791
+      }
+    ]
+  },
+  "fit_auc_mean": 0.791
+}

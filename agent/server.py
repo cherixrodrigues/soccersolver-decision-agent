@@ -202,6 +202,8 @@ def evaluation():
     out = json.loads(engine.BACKTEST.read_text())
     pr = engine.BACKTEST.parent / "parse_results.json"
     out["parse"] = json.loads(pr.read_text()) if pr.exists() else None
+    seeds = engine.BACKTEST.with_name("seeds_summary.json")
+    out["seeds"] = json.loads(seeds.read_text()) if seeds.exists() else None
     return ok(out)
 
 

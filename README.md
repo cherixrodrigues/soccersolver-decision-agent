@@ -14,15 +14,16 @@ The same engine answers the agent's question too — *"which clubs fit my player
 
 | | |
 |---|---|
-| Signings that worked out* | **64%** agent vs **49%** for the best simple rule ("youngest player who fits"), on 2021–2023 seasons the model never saw |
-| Gap to that rule | **+15 points**, 95% CI +8 to +22, positive in each of the three seasons |
+| Signings that worked out* | **62%** agent vs **51%** for the best simple rule ("youngest player who fits"), on 2021–2023 seasons the model never saw — mean of 5 training runs |
+| Gap to that rule | **+10 points** on average (from 0 to +17 across runs; significant in 4 of 5, a tie in 1) |
+| Against rules scouts actually use | 22% for "most minutes last year", 13% for "most expensive within budget" |
 | Fit model on 12,778 real held-out transfers | AUC **0.79** vs 0.73 for "he played a lot last year" |
 | NL → formal spec | **100%** field accuracy on 20 requests in English, Spanish and Portuguese |
 | Cost | ≈ **$0.002 per decision** (OpenRouter, DeepSeek V4.1 Flash) |
 
 \*held market value after 2 years **and** played ≥900 minutes the next season. Every modelling choice was made on
-2018–2020 and frozen (commit `457440a`) before 2021–2023 was scored. An earlier test score was voided after I found
-a look-ahead leak in the data — see [What failed](#what-failed).
+2018–2020 and frozen before 2021–2023 was scored. Two earlier test scores were voided — one by a look-ahead leak in
+the data, one by non-deterministic training — see [What failed](#what-failed).
 
 ![Decision view](docs/decision.png)
 ![Evaluation view](docs/evaluation.png)
@@ -43,7 +44,7 @@ cp .env.example .env                                 # put your OPENROUTER_API_K
 python -m agent.server                               # http://localhost:8000
 ```
 
-The first decision trains the models for that date (~45 s); later ones take ~5 s (cached). Measured on a clean clone: install + download + first decision ≈ 6 min.
+The first decision trains the models for that date (~45 s); later ones take ~5 s (cached). Measured on a clean clone: install + download + first decision ≈ 7 min (5.5 of them installing packages).
 
 | Command | What it does |
 |---|---|
@@ -192,47 +193,51 @@ strategy picks one player from the same eligible pool (same fit constraint); out
 years later.
 
 Every choice — features, objective, calibration — was made looking only at the 2018–2020 decisions
-(`eval/backtest_dev.json`). The model was committed (`457440a`) and only then scored on 2021–2023
-(`eval/backtest_test.json`, every decision in `eval/backtest_decisions_test.csv`).
+(`eval/backtest_dev.json`), then frozen and scored on 2021–2023 (`eval/backtest_test.json`, every decision in
+`eval/backtest_decisions_test.csv`). Training is deterministic (re-running seed 0 reproduces every number byte for
+byte), and the whole protocol was repeated with 5 training seeds (`MODEL_SEED`, `eval/seeds/`, `python -m agent.seeds`).
 
-### 1 · Held-out decisions, 2021–2023 (326 mandates per strategy)
+### 1 · Held-out decisions, 2021–2023 (~322 mandates per strategy, mean of 5 training runs)
 
-| Strategy | Success* | Played ≥900 min | Median value ×2y |
-|---|---|---|---|
-| **Agent (balanced)** | **63.8%** | 79.4% | **2.00×** |
-| Youngest eligible | 48.8% | 59.8% | 1.40× |
-| Most expensive within budget | 29.8% | 75.5% | 0.67× |
-| Most minutes last year | 23.3% | 87.7% | 0.60× |
+| Strategy | Success* (mean) | Range across runs | Played ≥900 min | Median value ×2y |
+|---|---|---|---|---|
+| **Agent (balanced)** | **61.5%** | 53.6–67.2% | 77.4% | **1.93×** |
+| Youngest eligible | 51.1% | 46.4–54.7% | 64.5% | 1.44× |
+| Most minutes last year | 21.6% | 20.2–22.9% | 88.3% | 0.50× |
+| Most expensive within budget | 12.7% | 12.2–13.2% | 84.9% | 0.49× |
 
-Paired on the same mandates, the agent beats "youngest" by **+15.0 points** of success (95% bootstrap CI +7.7 to
-+22.1) and by +6.7 percentile points of realised value growth (CI +3.4 to +9.9). The gap is positive every season
-but uneven: +14 (2021), **+3 (2022)**, +29 (2023).
+Paired gap to "youngest", per training run (95% bootstrap CI): +12.8 (+5.7 to +20.2), +10.6 (+3.7 to +17.8),
++16.7 (+10.1 to +23.7), +11.9 (+5.1 to +18.6), **0.0 (−6.8 to +6.8)**. Mean +10.4. The baselines move between runs
+too, because the fit model decides which players are eligible for every strategy.
 
-### 2 · How the objective was chosen (development seasons only, leak-free data)
+### 2 · How the objective was chosen (development seasons only)
 
-| Objective, on 2018–2020 | Success | Median ×2y |
+| Objective, on 2018–2020 (seed 0) | Success | Median ×2y |
 |---|---|---|
-| **rank P(success) + rank E[growth]** (frozen) | **64.6%** | 2.38× |
-| downside: q10 of growth | 62.9% | 1.78× |
-| youngest eligible (rule) | 58.6% | 1.60× |
-| P(success) × E[growth] | 55.4% | 2.50× |
-| E[growth] only (`resale_value`) | 48.6% | 2.50× |
-| P(success) only | 47.7% | 1.20× |
-| P(fit) × E[growth] | 47.1% | 2.40× |
+| downside: q10 of growth | 67.8% | 1.67× |
+| **rank P(success) + rank E[growth]** (frozen) | **67.5%** | 2.00× |
+| P(success) × E[growth] | 61.4% | 2.29× |
+| P(success) only | 57.7% | 1.50× |
+| P(fit) × E[growth] | 56.5% | 2.17× |
+| E[growth] only (`resale_value`) | 55.1% | 2.17× |
+| youngest eligible (rule) | 52.8% | 1.50× |
 
-The rank-average was at least level with the rule in every development season (2019 was a tie).
+The rank-average was chosen on an earlier, non-deterministic run where it led clearly. On the deterministic re-run
+it ties with the downside objective. I kept the frozen choice: switching after the test seasons had been scored would
+be choosing on the test.
 
 ### 3 · Calibration on real, held-out transfers (2021–2023 movers)
 
 | Predicted P(fit) | n | Actually played ≥900 min |
 |---|---|---|
-| 0–20% | 4,478 | 11.1% |
-| 20–40% | 3,081 | 26.7% |
-| 40–60% | 2,118 | 46.1% |
-| 60–80% | 1,897 | 60.9% |
-| 80–100% | 1,204 | 79.1% |
+| 0–20% | 4,475 | 11.0% |
+| 20–40% | 3,106 | 27.7% |
+| 40–60% | 2,028 | 44.4% |
+| 60–80% | 1,883 | 60.4% |
+| 80–100% | 1,286 | 78.7% |
 
-AUC 0.793 vs 0.725 for minutes played last year. 80% value intervals cover 76% of outcomes.
+AUC 0.791 vs 0.725 for minutes played last year (seed 0; mean over 5 seeds 0.791). 80% value intervals cover 76% of
+outcomes.
 
 ### 4 · Formalization test set (`eval/parse_cases.json`)
 
@@ -247,9 +252,11 @@ AUC 0.793 vs 0.725 for minutes played last year. 80% value intervals cover 76% o
   the objective.
 * Seven objectives compared on three development seasons is a small multiple-comparison risk; the test seasons are
   the guard against it.
-* High-confidence fit predictions remain optimistic (87% → 79%; 70% → 61%), so calibrated numbers are what users see.
+* High-confidence fit predictions remain optimistic (88% → 79%; 70% → 60%), so calibrated numbers are what users see.
+* The margin over "youngest" depends on training randomness (0 to +17 points across five runs). The direction is
+  consistent; its size is not something I would promise a client.
 * Decisions overlap across mandates (the same player can win several), so the effective sample is smaller than
-  978; per-year results are in `backtest_test.json`.
+  ~1,000; per-year results are in `backtest_test.json`.
 
 ---
 
@@ -315,11 +322,17 @@ Every player shown links to his Transfermarkt profile; every snapshot row carrie
   agent-side reverse mode (FC Barcelona showed no left-back), rebuilt club and league at *t* from dated facts
   (the club that last fielded him, a later registered transfer, the as-of club name), added a self-check that fails
   on the old behaviour, re-ran the development comparison (same choice) and scored the test seasons again:
-  63.8% vs 48.8%. The headline survived; the fit model's AUC dropped from 0.82 to 0.79, which is how much of it
+  63.8% vs 48.8% on one run (see the next point for why one run is not enough). The direction survived; the fit model's AUC dropped from 0.82 to 0.79, which is how much of it
   the leak was carrying.
 * **The LLM contradicted the optimizer.** The memo once recommended the runner-up because the constraint used raw
   P(fit) while the memo showed calibrated P(fit). Fixed at the root (one number everywhere) plus a guardrail that
   rejects memos not naming the solver's pick.
+* **Results that changed every time I ran them.** A clean-clone install gave slightly different numbers from my
+  machine with the same data. Causes: `mode()` picks an arbitrary position on ties, SQL row order is not guaranteed,
+  and the gradient-boosting early-stopping split depends on row order; a slightly different fit model changes who
+  is eligible for every strategy. Fixed (explicit tie-breaks, ordered queries, integer sums), verified (seed 0 re-run
+  is byte-identical), and then measured instead of hidden: five training seeds. The single-run "+15 points" I had
+  became "+10 on average, 0 to +17".
 * **My first two objectives lost to a one-line rule.** P(fit) × growth, then a direct P(success) classifier, both
   tied or lost to "youngest player who fits". What fixed it was method, not tuning on the results: split the
   seasons into development and test, add playing-time and team-strength features, compare objectives on

@@ -62,7 +62,8 @@ def backtest(split: str = "all"):
                 picks = {"agent": c.objective.idxmax(),
                          "most_minutes": c.minutes_365.idxmax(),
                          "most_expensive": c.value_eur.idxmax(),
-                         "youngest": c.sort_values(["age", "minutes_365"], ascending=[True, False]).index[0]}
+                         "youngest": c.sort_values(["age", "minutes_365", "player_id"], ascending=[True, False, True],
+                                                     kind="stable").index[0]}
                 for who, i in picks.items():
                     rows.append({"year": y, "target": target, "pos": "/".join(pos), "budget": budget,
                                  "objective": obj, "who": who, "eligible": len(c),

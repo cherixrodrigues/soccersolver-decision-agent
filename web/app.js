@@ -384,15 +384,19 @@ async function renderEvidence() {
   const names = { agent: "The agent", youngest: "Youngest eligible", most_minutes: "Most minutes", most_expensive: "Most expensive" };
   const get = (obj, f) => e.summary.filter((r) => r.objective === obj).map((r) => ({ label: names[r.who], value: r[f], hi: r.who === "agent" }))
     .sort((a, b) => b.value - a.value);
-  const success = get("balanced", "success"), mult = get("balanced", "median_mult");
+  const sd = e.seeds;  // five independent training runs: show their mean, not one lucky run
+  const fromSeeds = (f) => sd.by_strategy.map((r) => ({ label: names[r.who], value: r[f], hi: r.who === "agent" }))
+    .sort((a, b) => b.value - a.value);
+  const success = sd ? fromSeeds("success_mean") : get("balanced", "success");
+  const mult = sd ? fromSeeds("median_mult_mean") : get("balanced", "median_mult");
   const niceMax = (rows, step) => Math.ceil(Math.max(...rows.map((r) => r.value)) / step) * step;
   const by = Object.fromEntries(success.map((r) => [r.label, r.value]));
-  const by2 = Object.fromEntries(get("balanced", "median_mult").map((r) => [r.label, r.value]));
+  const by2 = Object.fromEntries(mult.map((r) => [r.label, r.value]));
   const fc = e.fit_calibration, pv = e.paired_vs_youngest.balanced;
   view.innerHTML = `<h1 class="headline">On three seasons it never saw, ${pct(by["The agent"])} of the agent's signings worked out. The best simple rule managed ${pct(by["Youngest eligible"])}.</h1>
-    <p class="lede">${e.decisions.toLocaleString("en")} recruitment searches, decided on 1 July 2021, 2022 and 2023 with models trained only on earlier seasons, then checked against what really happened. Every modelling choice was made on 2018–2020 and frozen before these seasons were scored, once. A signing works out when the player keeps his market value after two years and plays at least 900 minutes the next season.</p>
+    <p class="lede">About ${(Math.round(e.decisions / 100) * 100).toLocaleString("en")} recruitment searches, decided on 1 July 2021, 2022 and 2023 with models trained only on earlier seasons, then checked against what really happened. Every modelling choice was made on 2018–2020 and frozen before these seasons were scored. ${sd ? `Numbers are the average of ${sd.seeds.length} independent training runs, because a single run can be lucky.` : ""} A signing works out when the player keeps his market value after two years and plays at least 900 minutes the next season.</p>
     <div class="charts">
-      <div class="chart"><h3>Signings that worked out</h3><p>Same searches, same eligible players, four ways to choose.</p>${bars(success, (v) => pct(v), niceMax(success, 0.2))}</div>
+      <div class="chart"><h3>Signings that worked out</h3><p>Same searches, same eligible players, four ways to choose${sd ? `; agent range ${pct(sd.by_strategy.find((r) => r.who === "agent").success_min)}–${pct(sd.by_strategy.find((r) => r.who === "agent").success_max)} across runs` : ""}.</p>${bars(success, (v) => pct(v), niceMax(success, 0.2))}</div>
       <div class="chart"><h3>Value after two years, as a multiple of the price</h3><p>Median, for the same picks.</p>${bars(mult, (v) => `${v.toFixed(2)}×`, niceMax(mult, 0.5))}</div>
     </div>
     <div class="charts">
@@ -401,12 +405,12 @@ async function renderEvidence() {
         <div><dt>Predicting who plays after a move</dt><dd>${fc.auc_on_real_movers.fit_model.toFixed(2)} AUC<small>versus ${fc.auc_on_real_movers.minutes_last_12m.toFixed(2)} using minutes played last year</small></dd></div>
         <div><dt>Value ranges that held</dt><dd>${pct(e.interval_80_coverage)}<small>of outcomes fell inside the stated 80% range</small></dd></div>
         <div><dt>Requests understood correctly</dt><dd>${e.parse ? pct(e.parse.field_accuracy) : "–"}<small>20 requests in English, Spanish and Portuguese</small></dd></div>
-        <div><dt>Against "youngest player who fits"</dt><dd>+${(pv.success_diff * 100).toFixed(0)} pts<small>more signings that worked out; 95% interval +${(pv.success_diff_ci95[0] * 100).toFixed(0)} to +${(pv.success_diff_ci95[1] * 100).toFixed(0)}</small></dd></div>
+        <div><dt>Against "youngest player who fits"</dt><dd>+${((sd ? sd.gap_vs_youngest.mean : pv.success_diff) * 100).toFixed(0)} pts<small>${sd ? `average of ${sd.seeds.length} runs, from ${sd.gap_vs_youngest.min > 0 ? "+" : ""}${(sd.gap_vs_youngest.min * 100).toFixed(0)} to +${(sd.gap_vs_youngest.max * 100).toFixed(0)}` : "more signings that worked out"}</small></dd></div>
       </dl>
     </div>
     <div class="honest"><h2>How to read this</h2>
-      <p>The agent beats every simple rule we could think of, in each of the three seasons, including the strongest one: take the youngest player who fits. Its picks also gained more value (median ${by2["The agent"].toFixed(2)}× the price against ${by2["Youngest eligible"].toFixed(2)}×) while playing more.</p>
-      <p>What it does not prove: "plays after the move" is checked on players who really moved, but the success test uses players where they were, because the agent's picks were never actually signed. High-confidence predictions are still slightly optimistic (says 87%, happens 79%), so every number in a decision is calibrated first. Contract status and event data, which public data lacks, are the next step.</p>
+      <p>The agent clearly beats the rules scouts fall back on. Against the strongest simple rule, take the youngest player who fits, it is ahead on average and its picks gained more value (median ${by2["The agent"].toFixed(2)}× the price against ${by2["Youngest eligible"].toFixed(2)}×) while playing more. But the margin depends on training randomness: in one of five runs it was a tie.</p>
+      <p>What it does not prove: "plays after the move" is checked on players who really moved, but the success test uses players where they were, because the agent's picks were never actually signed. High-confidence predictions are still slightly optimistic (says 88%, happens 79%), so every number in a decision is calibrated first. Contract status and event data, which public data lacks, are the next step.</p>
     </div>`;
 }
 

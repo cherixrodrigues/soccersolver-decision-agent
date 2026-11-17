@@ -6,6 +6,7 @@ solver       : MILP (scipy HiGHS) maximizing the objective under budget, squad s
 """
 import sys
 import json
+import os
 from datetime import date
 from pathlib import Path
 
@@ -69,16 +70,20 @@ def _mover_rows(y: int, con) -> pd.DataFrame:
     moves = con.execute("""
         select distinct t.player_id, c.domestic_competition_id as to_league
         from transfers t join clubs c on c.club_id = t.to_club_id
-        where t.transfer_date between ? and ? and t.from_club_id <> t.to_club_id""",
+        where t.transfer_date between ? and ? and t.from_club_id <> t.to_club_id
+        order by 1, 2""",  # stable order: GBM early-stopping split depends on row order
                         [date(y, 6, 1), date(y, 9, 15)]).df()
     m = s.merge(moves, on="player_id")
     m["target_level"] = m.to_league.map(_league_levels(s))
     return m.dropna(subset=["target_level"])
 
 
+SEED = int(os.getenv("MODEL_SEED", "0"))  # vary to measure how much results depend on training randomness
+
+
 def train(as_of: date):
     """Train all models using only labels observable by as_of."""
-    f = CACHE / f"models_{as_of}.joblib"
+    f = CACHE / f"models_{as_of}_s{SEED}.joblib"
     if f.exists():
         return joblib.load(f)
     con = data.connect()
@@ -88,15 +93,15 @@ def train(as_of: date):
     g = g[(g.value_eur > 0) & g.value_2y.notna() & (g.minutes_365 > 0)]
     Xg, yg = features(g), np.log(np.maximum(g.value_2y, 10_000) / g.value_eur)
     growth = {q: HistGradientBoostingRegressor(loss="quantile", quantile=q, max_iter=300,
-                                               categorical_features="from_dtype", random_state=0).fit(Xg, yg)
+                                               categorical_features="from_dtype", random_state=SEED).fit(Xg, yg)
               for q in (0.1, 0.5, 0.9)}
     # success = the business definition of a good signing: held value at 2y AND played >= 900 min next season
-    success = HistGradientBoostingClassifier(max_iter=300, categorical_features="from_dtype", random_state=0)
+    success = HistGradientBoostingClassifier(max_iter=300, categorical_features="from_dtype", random_state=SEED)
     success.fit(Xg, (g.value_2y >= g.value_eur) & (g.minutes_next >= 900))
     # fit: minutes label covers 12 months after the move
     f_years = [y for y in range(FIRST_YEAR, as_of.year) if date(y + 1, 6, 1) <= as_of]
     mv = pd.concat([_mover_rows(y, con) for y in f_years])
-    fit = HistGradientBoostingClassifier(max_iter=300, categorical_features="from_dtype", random_state=0)
+    fit = HistGradientBoostingClassifier(max_iter=300, categorical_features="from_dtype", random_state=SEED)
     fit.fit(features(mv, mv.target_level), mv.minutes_next >= 900)
     models = {"growth": growth, "success": success, "fit": fit, "as_of": as_of,
               "n_growth": len(g), "n_fit": len(mv), "years": (g_years, f_years)}
