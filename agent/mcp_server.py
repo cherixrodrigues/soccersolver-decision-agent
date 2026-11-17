@@ -11,7 +11,7 @@ from datetime import date
 
 from mcp.server.mcpserver import MCPServer
 
-from agent import agent, engine, store
+from agent import agent, engine, reverse, store
 
 server = MCPServer("recruitment-desk", log_level="WARNING", instructions=(
     "Football recruitment decisions on real Transfermarkt data. Use `decide` for a recruitment need in plain "
@@ -66,6 +66,17 @@ def find_relaxations(spec: dict, as_of: str | None = None) -> list[dict]:
     """When `decide` finds no eligible player: tests small changes (budget, age, minutes, fit) and returns up to
     three that work, smallest first, each with the `spec` to pass back to `refine` or `decide`."""
     return agent.find_relaxations(spec, _date(as_of))
+
+
+@server.tool()
+def clubs_for_player(player_name: str, as_of: str | None = None) -> dict:
+    """For a player's representative: rank the clubs in covered leagues where this player would likely play,
+    where his role is not covered, and that have paid a similar fee in the last 3 years. Validated on real moves:
+    see `validation` in the result."""
+    out = reverse.clubs_for(player_name, _date(as_of))
+    rev = engine.BACKTEST.with_name("reverse_eval.json")
+    out["validation"] = json.loads(rev.read_text()) if rev.exists() else None
+    return json.loads(json.dumps(out, default=lambda o: o.item() if hasattr(o, "item") else str(o)))
 
 
 @server.tool()

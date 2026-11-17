@@ -406,12 +406,78 @@ async function renderEvidence() {
     </div>
     <div class="honest"><h2>How to read this</h2>
       <p>The agent beats every simple rule we could think of, in each of the three seasons, including the strongest one: take the youngest player who fits. Its picks also gained more value (median ${by2["The agent"].toFixed(2)}× the price against ${by2["Youngest eligible"].toFixed(2)}×) while playing more.</p>
-      <p>What it does not prove: "plays after the move" is checked on players who really moved, but the success test uses players where they were, because the agent's picks were never actually signed. High-confidence predictions are still slightly optimistic (says 88%, happens 79%), so every number in a decision is calibrated first. Contract status and event data, which public data lacks, are the next step.</p>
+      <p>What it does not prove: "plays after the move" is checked on players who really moved, but the success test uses players where they were, because the agent's picks were never actually signed. High-confidence predictions are still slightly optimistic (says 87%, happens 79%), so every number in a decision is calibrated first. Contract status and event data, which public data lacks, are the next step.</p>
     </div>`;
 }
 
 // ---------------------------------------------------------------- router
-const routes = { decide: renderDecide, approvals: renderApprovals, searches: renderSearches, audit: renderAudit, evidence: renderEvidence };
+// ---------------------------------------------------------------- For agents (AgentSolver: reverse question)
+let lastClubs = null;
+
+async function renderAgents() {
+  const s = await refreshBar();
+  if (!here("agents")) return;
+  view.innerHTML = `
+    <h1 class="page-title">Where does my player fit?</h1>
+    <p class="lede">For player representatives. Name your player and the agent ranks every club whose league it covers: where he is likely to play, where the squad has room in his role, and which clubs have already paid that kind of fee.</p>
+    <form class="ask" id="clubs-form">
+      <label class="q"><span class="sr-only">Player name</span>
+        <input type="text" id="pname" value="${esc(lastClubs?.query || "Bjorn Meijer")}" autocomplete="off"></label>
+      <label>As of <input type="date" id="pasof" value="${lastClubs?.as_of || "2022-07-01"}" min="2017-07-01" max="${s.latest}"></label>
+      <button class="primary" id="pgo">Find clubs</button>
+    </form>
+    <div id="clubs"></div>`;
+  $("#clubs-form").addEventListener("submit", findClubs);
+  if (lastClubs) drawClubs(lastClubs);
+}
+
+async function findClubs(e) {
+  e.preventDefault();
+  const name = $("#pname").value, as_of = $("#pasof").value;
+  $("#pgo").disabled = true;
+  $("#clubs").innerHTML = `<p class="working">Scoring every club in the covered leagues…</p>`;
+  try {
+    lastClubs = await api(`/api/clubs_for?name=${encodeURIComponent(name)}&as_of=${as_of}`);
+    lastClubs.query = name;
+    drawClubs(lastClubs);
+    refreshBar();
+  } catch (err) { $("#clubs").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
+  finally { $("#pgo") && ($("#pgo").disabled = false); }
+}
+
+function drawClubs(r) {
+  const out = $("#clubs");
+  if (!out) return;
+  if (!r.player) {
+    out.innerHTML = `<div class="empty">No player called “${esc(r.query)}” had a market value in the year before ${day(r.as_of)}. Check the spelling or pick another date.</div>`;
+    return;
+  }
+  const p = r.player, v = r.validation;
+  const others = r.matches.filter((n) => n !== p.name);
+  out.innerHTML = `
+    <article class="sheet">
+      <div class="pitch-col">${pitch(p.position)}</div>
+      <div>
+        <p class="for">Clubs for this player, on ${day(r.as_of)}</p>
+        <h2 class="surname">${esc(p.name.split(" ").slice(-1)[0])}</h2>
+        <p class="fullname">${esc(p.name)}, ${p.age}, ${esc(p.position.toLowerCase())} at ${esc(p.club_name)}, ${money(p.value_eur)}, ${Math.round(p.minutes_365).toLocaleString("en")} minutes in the last 12 months</p>
+        ${others.length ? `<p class="note">Also matching: ${others.map(esc).join(", ")}. Showing the most valuable.</p>` : ""}
+        <table><thead><tr><th></th><th>Club</th><th class="num">Chance he plays there</th><th>Room in his role</th><th>Has paid this kind of fee</th></tr></thead>
+        <tbody>${r.clubs.map((c, i) => `<tr class="${i ? "" : "pick"}"><td class="rank">${i + 1}</td>
+          <td>${esc(c.club_name)}<br><span class="note">${esc(league(c.league_id))}</span></td>
+          <td class="num">${pct(c.p_fit)}</td>
+          <td>${c.need >= 0.95 ? "Nobody established" : `${pct(1 - c.need)} of minutes covered`}${c.incumbent ? `<br><span class="note">most used: ${esc(c.incumbent)}</span>` : ""}</td>
+          <td>${c.can_pay ? `Yes, up to ${money(c.max_fee_3y)}` : `<span class="verdict-rejected">Not in 3 years</span>${c.max_fee_3y ? `<br><span class="note">max ${money(c.max_fee_3y)}</span>` : ""}`}</td></tr>`).join("")}
+        </tbody></table>
+        <p class="note" style="margin-top:.8rem">Ranked from ${r.clubs_scored} clubs. Fees and minutes from Transfermarkt; <a href="${esc(p.url)}" target="_blank" rel="noopener">player profile</a>.</p>
+      </div>
+    </article>
+    ${v ? `<div class="honest"><h2>Does this ranking mean anything?</h2>
+      <p>For ${v.movers.toLocaleString("en")} players who really changed clubs between 2018 and 2023, the club they joined ranked in this list's top 50 (out of about ${v.clubs_per_ranking}) ${pct(v.agent.top50)} of the time, against ${pct(v.similar_club_size.top50)} for clubs of a similar size and ${pct(v.random.top50)} at random. Median position: ${v.agent.median_rank} versus ${v.random.median_rank} at random.</p>
+      <p>It is a shortlist to start calls, not a prediction of where he signs: a move also depends on wages, contracts and timing, which public data does not show.</p></div>` : ""}`;
+}
+
+const routes = { decide: renderDecide, agents: renderAgents, approvals: renderApprovals, searches: renderSearches, audit: renderAudit, evidence: renderEvidence };
 async function route() {
   const r = location.hash.slice(1) || "decide";
   document.querySelectorAll("nav a").forEach((a) =>

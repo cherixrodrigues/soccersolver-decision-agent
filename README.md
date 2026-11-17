@@ -11,14 +11,15 @@ optimization over real Transfermarkt data, and every number links to its source.
 
 | | |
 |---|---|
-| Signings that worked out* | **63%** agent vs **49%** for the best simple rule ("youngest player who fits"), on 2021–2023 seasons the model never saw |
-| Gap to that rule | **+15 points**, 95% CI +9 to +21, positive in each of the three seasons |
-| Fit model on 12,778 real held-out transfers | AUC **0.82** vs 0.73 for "he played a lot last year" |
+| Signings that worked out* | **64%** agent vs **49%** for the best simple rule ("youngest player who fits"), on 2021–2023 seasons the model never saw |
+| Gap to that rule | **+15 points**, 95% CI +8 to +22, positive in each of the three seasons |
+| Fit model on 12,778 real held-out transfers | AUC **0.79** vs 0.73 for "he played a lot last year" |
 | NL → formal spec | **100%** field accuracy on 20 requests in English, Spanish and Portuguese |
 | Cost | ≈ **$0.002 per decision** (OpenRouter, DeepSeek V4.1 Flash) |
 
 \*held market value after 2 years **and** played ≥900 minutes the next season. Every modelling choice was made on
-2018–2020 and frozen (commit `424f2ca`) before 2021–2023 was scored, once. Caveats in [Evaluation](#evaluation).
+2018–2020 and frozen (commit `457440a`) before 2021–2023 was scored. An earlier test score was voided after I found
+a look-ahead leak in the data — see [What failed](#what-failed).
 
 ![Decision view](docs/decision.png)
 ![Evaluation view](docs/evaluation.png)
@@ -170,44 +171,47 @@ strategy picks one player from the same eligible pool (same fit constraint); out
 years later.
 
 Every choice — features, objective, calibration — was made looking only at the 2018–2020 decisions
-(`eval/backtest_dev.json`, `eval/dev_baseline_v1.txt`). The model was committed (`424f2ca`) and only then scored on
-2021–2023 (`eval/backtest_test.json`, every decision in `eval/backtest_decisions_test.csv`).
+(`eval/backtest_dev.json`). The model was committed (`457440a`) and only then scored on 2021–2023
+(`eval/backtest_test.json`, every decision in `eval/backtest_decisions_test.csv`).
 
-### 1 · Held-out decisions, 2021–2023 (336 mandates per strategy)
+### 1 · Held-out decisions, 2021–2023 (326 mandates per strategy)
 
 | Strategy | Success* | Played ≥900 min | Median value ×2y |
 |---|---|---|---|
-| **Agent (balanced)** | **63.4%** | 76.5% | **1.87×** |
-| Youngest eligible | 48.5% | 61.6% | 1.27× |
-| Most expensive within budget | 29.8% | 79.5% | 0.72× |
-| Most minutes last year | 20.2% | 87.8% | 0.50× |
+| **Agent (balanced)** | **63.8%** | 79.4% | **2.00×** |
+| Youngest eligible | 48.8% | 59.8% | 1.40× |
+| Most expensive within budget | 29.8% | 75.5% | 0.67× |
+| Most minutes last year | 23.3% | 87.7% | 0.60× |
 
-Paired on the same mandates, the agent beats "youngest" by **+14.9 points** of success (95% bootstrap CI +8.6 to
-+21.4) and by +10.3 percentile points of realised value growth (CI +7.3 to +13.4); the gap is positive in 2021
-(+12), 2022 (+15) and 2023 (+18).
+Paired on the same mandates, the agent beats "youngest" by **+15.0 points** of success (95% bootstrap CI +7.7 to
++22.1) and by +6.7 percentile points of realised value growth (CI +3.4 to +9.9). The gap is positive every season
+but uneven: +14 (2021), **+3 (2022)**, +29 (2023).
 
-### 2 · How the model got there (development seasons only)
+### 2 · How the objective was chosen (development seasons only, leak-free data)
 
-| On 2018–2020 | Success | vs youngest |
+| Objective, on 2018–2020 | Success | Median ×2y |
 |---|---|---|
-| v1: 11 features, objective = P(success) | 48.6% | −4.6 pts |
-| v2: + playing-time share, minutes trend, starts share, team points per game, moves | 45.1% | −7.5 pts |
-| v2 + objective = rank P(success) + rank E[growth] | **65.9%** | **+12.1 pts** |
+| **rank P(success) + rank E[growth]** (frozen) | **64.6%** | 2.38× |
+| downside: q10 of growth | 62.9% | 1.78× |
+| youngest eligible (rule) | 58.6% | 1.60× |
+| P(success) × E[growth] | 55.4% | 2.50× |
+| E[growth] only (`resale_value`) | 48.6% | 2.50× |
+| P(success) only | 47.7% | 1.20× |
+| P(fit) × E[growth] | 47.1% | 2.40× |
 
-Seven objectives were compared on the development seasons (`p_success`, growth, their product, growth × P(fit),
-downside q10, rank-average, youngest); the rank-average won in every development year and was frozen.
+The rank-average was at least level with the rule in every development season (2019 was a tie).
 
 ### 3 · Calibration on real, held-out transfers (2021–2023 movers)
 
 | Predicted P(fit) | n | Actually played ≥900 min |
 |---|---|---|
-| 0–20% | 4,447 | 8.0% |
-| 20–40% | 2,799 | 26.9% |
-| 40–60% | 2,224 | 44.4% |
-| 60–80% | 1,976 | 63.6% |
-| 80–100% | 1,332 | 79.1% |
+| 0–20% | 4,478 | 11.1% |
+| 20–40% | 3,081 | 26.7% |
+| 40–60% | 2,118 | 46.1% |
+| 60–80% | 1,897 | 60.9% |
+| 80–100% | 1,204 | 79.1% |
 
-AUC 0.818 vs 0.725 for minutes played last year. 80% value intervals cover 77% of outcomes.
+AUC 0.793 vs 0.725 for minutes played last year. 80% value intervals cover 76% of outcomes.
 
 ### 4 · Formalization test set (`eval/parse_cases.json`)
 
@@ -222,9 +226,9 @@ AUC 0.818 vs 0.725 for minutes played last year. 80% value intervals cover 77% o
   the objective.
 * Seven objectives compared on three development seasons is a small multiple-comparison risk; the test seasons are
   the guard against it.
-* High-confidence fit predictions remain slightly optimistic (88% → 79%), so calibrated numbers are what users see.
+* High-confidence fit predictions remain optimistic (87% → 79%; 70% → 61%), so calibrated numbers are what users see.
 * Decisions overlap across mandates (the same player can win several), so the effective sample is smaller than
-  1,008; per-year results are in `backtest_test.json`.
+  978; per-year results are in `backtest_test.json`.
 
 ---
 
@@ -263,6 +267,15 @@ Every player shown links to his Transfermarkt profile; every snapshot row carrie
 
 ## What failed
 
+* **A look-ahead leak in the public data, found late.** In `player_valuations`, `current_club_id` and
+  `player_club_domestic_competition_id` are the player's club and league **today**, on every historical row
+  (Jordi Alba's 2021 valuations point to Inter Miami, MLS). Club strength, team form and league level were partly
+  future information, and the first test score (63% vs 49%) was produced with it. I found it while building the
+  agent-side reverse mode (FC Barcelona showed no left-back), rebuilt club and league at *t* from dated facts
+  (the club that last fielded him, a later registered transfer, the as-of club name), added a self-check that fails
+  on the old behaviour, re-ran the development comparison (same choice) and scored the test seasons again:
+  63.8% vs 48.8%. The headline survived; the fit model's AUC dropped from 0.82 to 0.79, which is how much of it
+  the leak was carrying.
 * **The LLM contradicted the optimizer.** The memo once recommended the runner-up because the constraint used raw
   P(fit) while the memo showed calibrated P(fit). Fixed at the root (one number everywhere) plus a guardrail that
   rejects memos not naming the solver's pick.
@@ -271,7 +284,7 @@ Every player shown links to his Transfermarkt profile; every snapshot row carrie
   seasons into development and test, add playing-time and team-strength features, compare objectives on
   development only, freeze, score test once. The P(success) classifier alone still underperforms; it is useful as
   one of two ranks, not as the objective.
-* **Over-confidence at the top.** Raw P(fit) of ~90% happens ~79% of the time; calibrated with development-season
+* **Over-confidence at the top.** P(fit) of ~87% happens ~79% of the time; calibrated with development-season
   curves before use.
 * **Platform friction.** PuLP ships no CBC solver for Windows ARM → switched to `scipy.optimize.milp` (HiGHS),
   one dependency fewer. Two SQLite connections in one process deadlocked on approval → single connection + WAL.

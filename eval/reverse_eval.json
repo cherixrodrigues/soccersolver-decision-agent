@@ -1,0 +1,27 @@
+{
+  "movers": 1200,
+  "clubs_per_ranking": 240,
+  "years": [
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023
+  ],
+  "agent": {
+    "median_rank": 52.0,
+    "top10": 0.113,
+    "top50": 0.488
+  },
+  "similar_club_size": {
+    "median_rank": 110.0,
+    "top10": 0.089,
+    "top50": 0.316
+  },
+  "random": {
+    "median_rank": 121.0,
+    "top10": 0.042,
+    "top50": 0.22
+  }
+}

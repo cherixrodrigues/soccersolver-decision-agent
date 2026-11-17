@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from agent import agent, engine, store
+from agent import agent, engine, reverse, store
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 app = FastAPI(title="Recruitment Decision Agent")
@@ -107,6 +107,17 @@ def decide_spec(body: SpecBody):
     memo["queue_id"] = qid
     memo["realized_available"] = memo["as_of"] <= date(2024, 6, 1)
     return ok(memo)
+
+
+@app.get("/api/clubs_for")
+def clubs_for(name: str, as_of: date | None = None):
+    if len(name.strip()) < 3:
+        raise HTTPException(400, "Type at least three letters of the player's name.")
+    with LOCK:
+        out = reverse.clubs_for(name.strip(), as_of)
+    rev = engine.BACKTEST.with_name("reverse_eval.json")
+    out["validation"] = json.loads(rev.read_text()) if rev.exists() else None
+    return ok(out)
 
 
 @app.get("/api/queue")

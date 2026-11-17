@@ -122,9 +122,10 @@ def evaluate(years=range(2018, 2024)) -> dict:
                             [date(y, 6, 1), date(y, 9, 15)]).df()
         movers = s.merge(moves, on="player_id")
         movers["to_club_id"] = movers.to_club_id.astype(str)
-        movers = movers[movers.to_club_id.isin(clubs.club_id) & movers.position.notna() & (movers.minutes_365 >= 900)]
+        movers = movers[movers.to_club_id.isin(clubs.club_id) & movers.position.notna() & (movers.minutes_365 >= 900)
+                        & (movers.to_club_id != movers.club_id.astype(str))]  # move already registered at t: not a prediction
         rng = np.random.default_rng(y)
-        sample = movers.sample(min(400, len(movers)), random_state=y)
+        sample = movers.sample(min(200, len(movers)), random_state=y)  # ponytail: 200 movers per season keeps it ~3 min
         for i in range(len(sample)):
             p = sample.iloc[i]
             r = score_clubs(sample.iloc[[i]], s, clubs, models)
